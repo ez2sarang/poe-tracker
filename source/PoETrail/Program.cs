@@ -9,7 +9,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PoE 플라즈마 잔상")]
-[assembly: AssemblyVersion("0.11.3.4")]
+[assembly: AssemblyVersion("0.11.3.5")]
 
 namespace YoloMouse.PoETrail
 {
@@ -109,6 +109,16 @@ namespace YoloMouse.PoETrail
                     if (!Win32.GetWindowRect(overlay.Handle, out actual) || actual.Left != moved.X ||
                         actual.Top != moved.Y || actual.Right - actual.Left != bounds.Width)
                         throw new InvalidOperationException("Moving the cached surface changed its size or position.");
+                    using (var trailOverlay = new LayeredOverlay("PoE ordering smoke test"))
+                    {
+                        const uint nextWindow = 2;
+                        trailOverlay.Present(bounds, g => g.FillEllipse(Brushes.Blue, 5, 5, 22, 22), overlay.Handle);
+                        if (Win32.GetWindow(overlay.Handle, nextWindow) != trailOverlay.Handle)
+                            throw new InvalidOperationException("The trail appeared above the pointer.");
+                        trailOverlay.MoveTo(moved);
+                        if (Win32.GetWindow(overlay.Handle, nextWindow) != trailOverlay.Handle)
+                            throw new InvalidOperationException("Movement changed the layer order.");
+                    }
                     overlay.Hide();
                     if (overlay.Visible) throw new InvalidOperationException("The overlay stayed open.");
                 }
@@ -121,7 +131,7 @@ namespace YoloMouse.PoETrail
                     !renderer.Update(new Point(621, 20), jumpClip, 1.04).IsEmpty)
                     throw new InvalidOperationException("Unexpected behavior at the 300px jump boundary.");
                 double interval = PointerFollower.MeasureTimer();
-                string summary = "PASS: move without redraw, focus, hit test, cursor variants, particle fade and recovery.\r\n";
+                string summary = "PASS: motion and layer order, focus, hit test, cursor variants, particle fade and recovery.\r\n";
                 summary += interval == 0 ? "Pointer timer: fallback.\r\n" :
                     String.Format(System.Globalization.CultureInfo.InvariantCulture,
                         "Pointer timer: {0:F2} ms average.\r\n", interval);
@@ -244,7 +254,7 @@ namespace YoloMouse.PoETrail
                 var cursor = new Point(pointer.X, pointer.Y);
                 Rectangle trail = renderer.Update(cursor, bounds, now);
                 if (trail.IsEmpty) overlay.Hide();
-                else overlay.Present(trail, graphics => renderer.Paint(graphics, trail, now));
+                else overlay.Present(trail, graphics => renderer.Paint(graphics, trail, now), pointerFollower.WindowHandle);
             }
             catch (System.ComponentModel.Win32Exception error)
             {

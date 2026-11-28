@@ -15,6 +15,7 @@ namespace YoloMouse.PoETrail
         private readonly Thread thread;
         private volatile Settings settings;
         private volatile bool enabled = true;
+        private IntPtr pointerWindow;
 
         internal PointerFollower(Settings initial)
         {
@@ -38,6 +39,10 @@ namespace YoloMouse.PoETrail
 
         internal void Configure(Settings value) { settings = value; }
         internal void SetEnabled(bool value) { enabled = value; }
+        internal IntPtr WindowHandle
+        {
+            get { return Interlocked.CompareExchange(ref pointerWindow, IntPtr.Zero, IntPtr.Zero); }
+        }
 
         private void Run()
         {
@@ -52,6 +57,7 @@ namespace YoloMouse.PoETrail
                 Rectangle presented = Rectangle.Empty;
                 int asset = -1, size = 0;
                 IntPtr checkedWindow = IntPtr.Zero, game = IntPtr.Zero;
+                Interlocked.Exchange(ref pointerWindow, overlay.Handle);
                 try
                 {
                     while (!stop.WaitOne(0))
@@ -117,6 +123,7 @@ namespace YoloMouse.PoETrail
                 }
                 finally
                 {
+                    Interlocked.Exchange(ref pointerWindow, IntPtr.Zero);
                     visibility.Restore();
                     overlay.Hide();
                     if (pointer != null) pointer.Dispose();

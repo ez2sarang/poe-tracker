@@ -37,7 +37,7 @@ namespace YoloMouse.PoETrail
 
         internal bool Visible { get { return visible; } }
 
-        internal void Present(Rectangle bounds, Action<Graphics> paint)
+        internal void Present(Rectangle bounds, Action<Graphics> paint, IntPtr behind = default(IntPtr))
         {
             EnsureSurface(bounds.Size);
             using (Graphics graphics = Graphics.FromImage(surface))
@@ -60,7 +60,10 @@ namespace YoloMouse.PoETrail
             if (!visible)
             {
                 // Keep the game focused when showing the non-interactive overlay.
-                if (!Win32.SetWindowPos(Handle, Topmost, 0, 0, 0, 0, 0x0010 | 0x0040 | 0x0001 | 0x0002))
+                const uint show = 0x0010 | 0x0040 | 0x0001 | 0x0002;
+                IntPtr anchor = behind != IntPtr.Zero && Win32.IsWindowVisible(behind) ? behind : Topmost;
+                if (!Win32.SetWindowPos(Handle, anchor, 0, 0, 0, 0, show) &&
+                    (anchor == Topmost || !Win32.SetWindowPos(Handle, Topmost, 0, 0, 0, 0, show)))
                     throw new Win32Exception();
                 visible = true;
             }
@@ -75,7 +78,8 @@ namespace YoloMouse.PoETrail
 
         internal void MoveTo(Point point)
         {
-            if (!Win32.SetWindowPos(Handle, Topmost, point.X, point.Y, 0, 0, 0x0010 | 0x0001 | 0x0200))
+            const uint noZOrder = 0x0004;
+            if (!Win32.SetWindowPos(Handle, IntPtr.Zero, point.X, point.Y, 0, 0, 0x0010 | 0x0001 | noZOrder))
                 throw new Win32Exception();
         }
 
@@ -182,6 +186,8 @@ namespace YoloMouse.PoETrail
             int width, int height, uint flags);
 
         [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr window, int command);
+        [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] internal static extern IntPtr GetWindow(IntPtr window, uint relation);
         [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point point);
