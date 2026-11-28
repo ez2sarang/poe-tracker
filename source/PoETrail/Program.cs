@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -8,32 +9,84 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("PoE 플라즈마 잔상")]
-[assembly: AssemblyVersion("0.11.3.5")]
+[assembly: AssemblyTitle("PoE 커서·물약 도우미")]
+[assembly: AssemblyVersion("1.0.0.0")]
 
 namespace YoloMouse.PoETrail
 {
     internal static class Program
     {
+        internal const string ProductName = "PoE 커서·물약 도우미";
+        private const string MutexName = @"Local\YoloMouse.PoETrail";
+        private const string ExitEventPrefix = @"Local\YoloMouse.PoETrail.Exit.";
+
         [STAThread]
         private static int Main(string[] args)
         {
             if (args.Length == 4 && args[0] == "--watch-cursor") return CursorVisibility.Watch(args);
+            if (args.Length == 2 && args[0] == "--prepare-install") return PrepareInstall(args[1]);
             try { Win32.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
             catch (EntryPointNotFoundException) { Win32.SetProcessDPIAware(); }
             Application.EnableVisualStyles();
 
             if (args.Length == 2 && args[0] == "--self-test") return SmokeTest(args[1]);
-            using (var singleton = new Mutex(false, @"Local\YoloMouse.PoETrail"))
+            using (var singleton = new Mutex(false, MutexName))
             {
-                if (!singleton.WaitOne(0)) return 0;
+                try { if (!singleton.WaitOne(0)) return 0; }
+                catch (AbandonedMutexException) { }
                 try
                 {
-                    using (var context = new TrailContext()) Application.Run(context);
+                    using (var process = Process.GetCurrentProcess())
+                    using (var request = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventPrefix + process.Id))
+                    using (var context = new TrailContext(request))
+                        Application.Run(context);
                     return 0;
                 }
                 finally { singleton.ReleaseMutex(); }
             }
+        }
+
+        private static int PrepareInstall(string targetPath)
+        {
+            string target = Path.GetFullPath(targetPath);
+            int callerId;
+            int sessionId;
+            using (var self = Process.GetCurrentProcess())
+            {
+                callerId = self.Id;
+                sessionId = self.SessionId;
+            }
+            var candidates = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(target));
+            var installed = new List<Process>();
+            try
+            {
+                foreach (Process process in candidates)
+                {
+                    try
+                    {
+                        if (process.Id == callerId || process.SessionId != sessionId || process.HasExited) continue;
+                        if (!String.Equals(process.MainModule.FileName, target, StringComparison.OrdinalIgnoreCase)) continue;
+                        installed.Add(process);
+                        EventWaitHandle request;
+                        if (EventWaitHandle.TryOpenExisting(ExitEventPrefix + process.Id, out request))
+                            using (request) request.Set();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        if (!process.HasExited) return 1;
+                    }
+                    catch (System.ComponentModel.Win32Exception)
+                    {
+                        if (!process.HasExited) return 1;
+                    }
+                }
+                var wait = Stopwatch.StartNew();
+                foreach (Process process in installed)
+                    if (!process.WaitForExit((int)Math.Max(0, 10000 - wait.ElapsedMilliseconds)))
+                        return 1;
+                return 0;
+            }
+            finally { foreach (Process process in candidates) process.Dispose(); }
         }
 
         private static int SmokeTest(string reportPath)
@@ -156,6 +209,11 @@ namespace YoloMouse.PoETrail
         private readonly TrailRenderer renderer = new TrailRenderer();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 12 };
+        private readonly System.Windows.Forms.Timer serviceTimer = new System.Windows.Forms.Timer { Interval = 350 };
+        private readonly EventWaitHandle exitRequest;
+        private readonly FlaskWorker flasks = new FlaskWorker();
+        private readonly MenuItem flaskStatus = new MenuItem { Enabled = false };
+        private readonly MenuItem flaskToggle = new MenuItem();
         private readonly PointerFollower pointerFollower;
         private readonly Icon icon;
         private readonly NotifyIcon tray;
@@ -163,13 +221,15 @@ namespace YoloMouse.PoETrail
         private IntPtr activeGame;
         private bool insideGame;
         private bool enabled = true;
+        private bool restartFlasks;
+        private Form settingsDialog;
         private Settings options = Settings.Load();
+        private FlaskOptions flaskOptions = FlaskOptions.Load();
 
-        internal TrailContext()
+        internal TrailContext(EventWaitHandle exitRequest)
         {
-            Point hotspot;
-            using (Bitmap image = LegacyPointer.Load(options.CursorAsset, options.CursorSize, out hotspot))
-                icon = LegacyPointer.MakeTrayIcon(image);
+            this.exitRequest = exitRequest;
+            icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             renderer.Configure(options);
             pointerFollower = new PointerFollower(options);
             var toggle = new MenuItem("PoE 커서·잔상 켜기") { Checked = true };
@@ -188,21 +248,113 @@ namespace YoloMouse.PoETrail
             var menu = new ContextMenu(new[]
             {
                 toggle,
-                new MenuItem("설정...", (sender, args) => ShowSettings()),
-                new MenuItem("종료", (sender, args) => ExitThread())
+                new MenuItem("커서·잔상 설정…", (sender, args) => ShowSettings()),
+                new MenuItem("-"),
+                flaskStatus,
+                flaskToggle,
+                new MenuItem("자동 물약 설정…", (sender, args) => ShowFlaskSettings()),
+                new MenuItem("-"),
+                new MenuItem("종료", (sender, args) => CloseTray())
             });
-            tray = new NotifyIcon { Icon = icon, Text = "PoE 플라즈마 잔상", ContextMenu = menu, Visible = true };
+            tray = new NotifyIcon { Icon = icon, Text = Program.ProductName, ContextMenu = menu, Visible = true };
             tray.DoubleClick += (sender, args) => ShowSettings();
+            flaskToggle.Click += (sender, args) =>
+            {
+                if (flasks.OwnedRunning)
+                    RunFlaskAction(() => flasks.RequestStop());
+                else
+                    RunFlaskAction(() => flasks.Start(flaskOptions));
+                RefreshFlaskMenu();
+            };
+            serviceTimer.Tick += (sender, args) =>
+            {
+                if (exitRequest.WaitOne(0))
+                {
+                    CloseTray();
+                    return;
+                }
+                flasks.Poll();
+                if (restartFlasks && flasks.WaitForStop(TimeSpan.Zero))
+                {
+                    restartFlasks = false;
+                    RunFlaskAction(() => flasks.Start(flaskOptions));
+                }
+                RefreshFlaskMenu();
+            };
+            if (flaskOptions.AutoStart) RunFlaskAction(() => flasks.Start(flaskOptions));
+            RefreshFlaskMenu();
+            serviceTimer.Start();
             timer.Tick += Tick;
             timer.Start();
         }
 
+        private void RefreshFlaskMenu()
+        {
+            flaskStatus.Text = "자동 물약 · " + flasks.Status;
+            flaskToggle.Text = flasks.OwnedRunning ? "자동 물약 중지" : "자동 물약 시작";
+            flaskToggle.Enabled = flasks.CanToggle && !restartFlasks;
+        }
+
+        private void RunFlaskAction(Action action)
+        {
+            try { action(); }
+            catch (IOException error) { ShowFlaskError(error); }
+            catch (UnauthorizedAccessException error) { ShowFlaskError(error); }
+            catch (InvalidOperationException error) { ShowFlaskError(error); }
+        }
+
+        private void ShowFlaskError(Exception error)
+        {
+            tray.ShowBalloonTip(4000, "자동 물약", error.Message, ToolTipIcon.Warning);
+        }
+
+        private void ShowFlaskSettings()
+        {
+            if (settingsDialog != null) return;
+            using (var form = new FlaskSettingsForm(flaskOptions))
+            {
+                settingsDialog = form;
+                try
+                {
+                    if (form.ShowDialog() != DialogResult.OK) return;
+                    RunFlaskAction(() =>
+                    {
+                        var next = form.Options;
+                        next.Save();
+                        bool changed = next.Shortcut != flaskOptions.Shortcut ||
+                            next.SkipSlotsMask != flaskOptions.SkipSlotsMask;
+                        flaskOptions = next;
+                        if (changed && flasks.OwnedRunning && flasks.CanToggle)
+                        {
+                            flasks.RequestStop();
+                            restartFlasks = true;
+                        }
+                    });
+                    RefreshFlaskMenu();
+                }
+                finally { settingsDialog = null; }
+            }
+        }
+
+        private void CloseTray()
+        {
+            serviceTimer.Stop();
+            if (settingsDialog != null) settingsDialog.Close();
+            ExitThread();
+        }
+
         private void ShowSettings()
         {
+            if (settingsDialog != null) return;
             using (var form = new SettingsForm(options))
             {
-                form.ApplyRequested += (sender, args) => ApplyOptions(form.Options);
-                if (form.ShowDialog() == DialogResult.OK) ApplyOptions(form.Options);
+                settingsDialog = form;
+                try
+                {
+                    form.ApplyRequested += (sender, args) => ApplyOptions(form.Options);
+                    if (form.ShowDialog() == DialogResult.OK) ApplyOptions(form.Options);
+                }
+                finally { settingsDialog = null; }
             }
         }
 
@@ -303,9 +455,11 @@ namespace YoloMouse.PoETrail
         {
             if (disposing)
             {
+                serviceTimer.Dispose();
                 timer.Dispose();
                 pointerFollower.Dispose();
                 tray.Visible = false;
+                flasks.Dispose();
                 tray.ContextMenu.Dispose();
                 tray.Dispose();
                 icon.Dispose();

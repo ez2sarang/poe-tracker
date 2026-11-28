@@ -1,10 +1,25 @@
-# PoE 플라즈마 잔상
+# PoE 커서·물약 도우미
 
-YoloMouse 0.11.3 소스 포크에 추가한 PoE 1 전용 Windows 프로그램입니다. .NET Framework 4.x와 Windows 10/11 64비트가 필요합니다.
+YoloMouse 0.11.3 포크의 커서·잔상과 PoE 1 자동 물약을 Windows 트레이 아이콘 하나에서 사용합니다. .NET Framework 4.x와 Windows 10/11 64비트가 필요합니다. 자동 물약은 기존에 지원하는 카카오 PoE 1 클라이언트에서 동작합니다.
 
-- 컴파일 및 렌더링 점검은 `powershell -NoProfile -File source/PoETrail/build.ps1 -Action Test`를 실행합니다.
-- 현재 사용자에게 설치하려면 `powershell -NoProfile -File source/PoETrail/build.ps1 -Action Install`을 실행합니다.
-- 시작 메뉴의 **PoE Plasma Trail**에서 엽니다. 트레이 아이콘 우클릭 → **설정** 또는 더블 클릭으로 커서 모양·색상·크기, 기본 커서 숨김, 잔상 테마·크기·수명·색상 주기·오프셋을 조절합니다.
+## 설치와 트레이 메뉴
+
+`PoE-Cursor-Flask-Setup.exe`를 실행하고 시작 메뉴의 **PoE 커서·물약 도우미**를 엽니다. 설치는 현재 사용자에게 적용됩니다. 물약 프로그램에 필요한 Python과 라이브러리는 설치본에 포함되어 있습니다.
+
+- 트레이 아이콘을 우클릭하고 **PoE 커서·잔상 켜기** 또는 **커서·잔상 설정**을 선택합니다. 아이콘을 더블 클릭해도 이 설정을 열 수 있습니다.
+- **자동 물약 시작**을 선택하면 게임을 기다립니다. **자동 물약 중지**를 선택하면 이 트레이에서 실행한 작업자가 종료됩니다. 기존 물약 프로그램이 외부에서 실행 중이면 상태를 표시합니다.
+- **자동 물약 설정**에서 앱을 열 때 자동 시작, Ctrl+휠 클릭 단축키, 이동속도 물약 자동 사용에서 제외할 슬롯을 선택할 수 있습니다. 단축키나 슬롯을 바꾸면 트레이가 실행한 물약 작업자에 적용합니다. Ctrl+휠 키를 누르는 순간 우클릭하고, T를 눌렀다 뗀 뒤 2초 후 좌클릭합니다.
+- 마나 물약은 점유를 뺀 최대 마나를 기준으로 25% 이하에서 사용합니다. 트레이를 종료하면 이 트레이에서 시작한 물약 작업자도 종료합니다.
+
+자동 물약은 처음 설치할 때 꺼져 있습니다. 다시 설치하거나 제거해도 사용자 설정과 물약 기록은 보존됩니다. 기록은 `%LOCALAPPDATA%\PoE-Campaign\run-logs` 아래에 저장됩니다.
+
+## 빌드
+
+- 커서 컴파일과 렌더링 점검은 `powershell -NoProfile -File source/PoETrail/build.ps1 -Action Test`로 실행합니다.
+- 전체 설치본은 `powershell -NoProfile -File source/PoETrail/installer/build-installer.ps1`로 생성합니다. NSIS 3.13의 `makensis.exe`를 찾을 수 없으면 `-MakeNsis`로 지정합니다. 기본 물약 소스 디렉터리는 포크의 형제 디렉터리 `path-of-exile-work`입니다. 다른 위치는 `-PoERoot`로 지정합니다. 이 디렉터리에는 트레이 종료와 단축키·슬롯 설정을 지원하는 물약 엔진, 검출 자료, Windows x64 용 Python 3.11.9 및 `numpy==2.4.4`, `Pillow==13.0.0`, `pywin32==311`을 갖춘 `.venv`가 있어야 합니다.
+- 패키지 생성은 배포에 필요한 소스와 검출 이미지 조각만 복사하고 실게임 입력 없이 실행을 검사합니다. 결과는 `source/PoETrail/out/PoE-Cursor-Flask-Setup.exe`에 생성됩니다.
+
+## 커서 동작
 
 PoE 1이 활성화된 창 모드 또는 테두리 없는 전체 화면에서 선택한 포크 커서를 실제 클릭 지점에 표시합니다. 초기값은 보라색 화살표(64픽셀)입니다. 커서 이미지를 별도 창에 한 번 합성한 뒤 고해상도 타이머로 위치만 옮깁니다. 잔상은 그와 독립된 창에서 그립니다.
 

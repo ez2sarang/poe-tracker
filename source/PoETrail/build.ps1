@@ -23,6 +23,8 @@ New-Item -Path $buildDir -ItemType Directory -Force | Out-Null
 $compileFlags = @(
     '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001'
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll'
+    '/reference:System.Management.dll', '/reference:System.Web.Extensions.dll'
+    ('/win32icon:' + (Join-Path $PSScriptRoot 'branding/poe-helper.ico'))
     "/out:$exe"
 )
 & $compiler @compileFlags @legacyCursors @sources
@@ -44,42 +46,5 @@ if ($Action -in @('Test','Install')) {
 }
 if ($Action -ne 'Install') { return }
 
-$installDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PoEPlasmaTrail'
-$installed = Join-Path $installDir $application
-$running = @(Get-Process -Name 'PoEPlasmaTrail' -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -eq $installed })
-if ($running) {
-    $recoveryIds = @(Get-CimInstance Win32_Process -Filter "Name = '$application'" |
-        Where-Object { $_.ExecutablePath -eq $installed -and $_.CommandLine -match '\s--watch-cursor\s' } |
-        Select-Object -ExpandProperty ProcessId)
-    $recoveryProcesses = @($running | Where-Object { $_.Id -in $recoveryIds })
-    foreach ($recovery in $recoveryProcesses) {
-        # Keep the process handle so its exit code remains available after recovery.
-        $null = $recovery.Handle
-    }
-    foreach ($oldProcess in $running | Where-Object { $_.Id -notin $recoveryIds }) {
-        $oldProcess | Stop-Process
-        if (-not $oldProcess.WaitForExit(5000)) { throw '이전 잔상 프로세스가 종료되지 않았습니다.' }
-    }
-    foreach ($recovery in $recoveryProcesses) {
-        if (-not $recovery.WaitForExit(5000)) { throw '기본 커서 복구가 끝나지 않았습니다.' }
-        if ($recovery.ExitCode -ne 0) { throw "기본 커서 복구에 실패했습니다 ($($recovery.ExitCode))." }
-    }
-}
-New-Item -Path $installDir -ItemType Directory -Force | Out-Null
-Copy-Item -LiteralPath $exe -Destination $installed -Force
-
-$programs = [Environment]::GetFolderPath('Programs')
-$shortcutPath = Join-Path $programs 'PoE Plasma Trail.lnk'
-$shell = New-Object -ComObject WScript.Shell
-$shortcut = $shell.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $installed
-$shortcut.WorkingDirectory = $installDir
-$shortcut.Description = '패스 오브 엑자일 플라즈마 커서 잔상'
-$shortcut.Save()
-
-$process = Start-Process -FilePath $installed -PassThru -WindowStyle Hidden
-if ($process.WaitForExit(1500)) {
-    throw "설치한 앱이 실행 직후 종료됐습니다 ($($process.ExitCode))."
-}
-[pscustomobject]@{ Executable = $installed; Shortcut = $shortcutPath; ProcessId = $process.Id }
+& (Join-Path $PSScriptRoot 'installer/build-installer.ps1') -SkipTrayBuild
+& (Join-Path $buildDir 'PoE-Cursor-Flask-Setup.exe')
