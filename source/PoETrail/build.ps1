@@ -9,7 +9,10 @@ $buildDir = Join-Path $PSScriptRoot 'out'
 $application = 'PoEPlasmaTrail.exe'
 $exe = Join-Path $buildDir $application
 $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$legacyCursor = Join-Path $PSScriptRoot '../../bin/Cursors/Default/7.cur'
+$legacyCursors = 0..39 | ForEach-Object {
+    $cursorFile = Join-Path $PSScriptRoot "../../bin/Cursors/Default/$_.cur"
+    "/resource:$cursorFile,LegacyCursor$_"
+}
 $sources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File |
     Select-Object -ExpandProperty FullName)
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
@@ -20,9 +23,9 @@ New-Item -Path $buildDir -ItemType Directory -Force | Out-Null
 $compileFlags = @(
     '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001'
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll'
-    "/resource:$legacyCursor,LegacyCursor", "/out:$exe"
+    "/out:$exe"
 )
-& $compiler @compileFlags @sources
+& $compiler @compileFlags @legacyCursors @sources
 if ($LASTEXITCODE -ne 0) { throw "컴파일 실패 ($LASTEXITCODE)" }
 
 if ($Action -in @('Test','Install')) {
@@ -45,9 +48,23 @@ $installDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) '
 $installed = Join-Path $installDir $application
 $running = @(Get-Process -Name 'PoEPlasmaTrail' -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq $installed })
-foreach ($oldProcess in $running) {
-    $oldProcess | Stop-Process
-    if (-not $oldProcess.WaitForExit(5000)) { throw '이전 잔상 프로세스가 종료되지 않았습니다.' }
+if ($running) {
+    $recoveryIds = @(Get-CimInstance Win32_Process -Filter "Name = '$application'" |
+        Where-Object { $_.ExecutablePath -eq $installed -and $_.CommandLine -match '\s--watch-cursor\s' } |
+        Select-Object -ExpandProperty ProcessId)
+    $recoveryProcesses = @($running | Where-Object { $_.Id -in $recoveryIds })
+    foreach ($recovery in $recoveryProcesses) {
+        # Keep the process handle so its exit code remains available after recovery.
+        $null = $recovery.Handle
+    }
+    foreach ($oldProcess in $running | Where-Object { $_.Id -notin $recoveryIds }) {
+        $oldProcess | Stop-Process
+        if (-not $oldProcess.WaitForExit(5000)) { throw '이전 잔상 프로세스가 종료되지 않았습니다.' }
+    }
+    foreach ($recovery in $recoveryProcesses) {
+        if (-not $recovery.WaitForExit(5000)) { throw '기본 커서 복구가 끝나지 않았습니다.' }
+        if ($recovery.ExitCode -ne 0) { throw "기본 커서 복구에 실패했습니다 ($($recovery.ExitCode))." }
+    }
 }
 New-Item -Path $installDir -ItemType Directory -Force | Out-Null
 Copy-Item -LiteralPath $exe -Destination $installed -Force

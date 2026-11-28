@@ -1,0 +1,167 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
+
+namespace YoloMouse.PoETrail
+{
+    internal sealed class PointerFollower : IDisposable
+    {
+        private readonly ManualResetEvent stop = new ManualResetEvent(false);
+        private readonly Thread thread;
+        private volatile Settings settings;
+        private volatile bool enabled = true;
+
+        internal PointerFollower(Settings initial)
+        {
+            settings = initial;
+            thread = new Thread(() =>
+            {
+                try { Run(); }
+                catch (Win32Exception)
+                {
+                    // Keep the native pointer available even if initialization fails.
+                }
+            })
+            {
+                Name = "PoE pointer",
+                IsBackground = true,
+                Priority = ThreadPriority.AboveNormal
+            };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+        }
+
+        internal void Configure(Settings value) { settings = value; }
+        internal void SetEnabled(bool value) { enabled = value; }
+
+        private void Run()
+        {
+            using (var overlay = new LayeredOverlay("PoE Plasma Pointer"))
+            using (var visibility = new CursorVisibility(overlay.Handle))
+            using (var clock = new PointerClock())
+            {
+                WaitHandle[] wake = clock.Available ? new WaitHandle[] { stop, clock } : null;
+                Bitmap pointer = null;
+                Point hotspot = Point.Empty;
+                Point drawnOffset = Point.Empty;
+                Rectangle presented = Rectangle.Empty;
+                int asset = -1, size = 0;
+                IntPtr checkedWindow = IntPtr.Zero, game = IntPtr.Zero;
+                try
+                {
+                    while (!stop.WaitOne(0))
+                    {
+                        Settings options = settings;
+                        IntPtr foreground = Win32.GetForegroundWindow();
+                        if (foreground != checkedWindow)
+                        {
+                            checkedWindow = foreground;
+                            game = TrailContext.IsPoeWindow(foreground) ? foreground : IntPtr.Zero;
+                        }
+
+                        Rectangle bounds;
+                        Win32.Point cursor;
+                        if (enabled && options.PointerEnabled &&
+                            (!options.SuppressNativeCursor || visibility.Available) &&
+                            game != IntPtr.Zero && TrailContext.GetBounds(game, out bounds) &&
+                            Win32.GetCursorPos(out cursor) && bounds.Contains(cursor.X, cursor.Y))
+                        {
+                            bool changed = asset != options.CursorAsset || size != options.CursorSize;
+                            if (changed)
+                            {
+                                Bitmap replacement = LegacyPointer.Load(options.CursorAsset, options.CursorSize, out hotspot);
+                                if (pointer != null) pointer.Dispose();
+                                pointer = replacement;
+                                asset = options.CursorAsset;
+                                size = options.CursorSize;
+                            }
+
+                            var image = new Rectangle(cursor.X - hotspot.X, cursor.Y - hotspot.Y, size, size);
+                            Rectangle clipped = Rectangle.Intersect(image, bounds);
+                            var offset = new Point(image.X - clipped.X, image.Y - clipped.Y);
+                            if (changed || !overlay.Visible || clipped.Size != presented.Size ||
+                                offset != drawnOffset)
+                            {
+                                overlay.Present(clipped, graphics =>
+                                    graphics.DrawImageUnscaled(pointer, offset.X, offset.Y));
+                            }
+                            else if (clipped.Location != presented.Location)
+                            {
+                                // The pointer surface is already composited. Only move its window.
+                                overlay.MoveTo(clipped.Location);
+                            }
+                            presented = clipped;
+                            drawnOffset = offset;
+
+                            if (!options.SuppressNativeCursor)
+                                visibility.Restore();
+                            else if (!visibility.Hide(game))
+                                overlay.Hide();
+                        }
+                        else
+                        {
+                            visibility.Restore();
+                            overlay.Hide();
+                        }
+
+                        Application.DoEvents();
+                        if (game == IntPtr.Zero || !enabled || !options.PointerEnabled) stop.WaitOne(16);
+                        else if (wake == null) stop.WaitOne(8);
+                        else WaitHandle.WaitAny(wake, 30);
+                    }
+                }
+                finally
+                {
+                    visibility.Restore();
+                    overlay.Hide();
+                    if (pointer != null) pointer.Dispose();
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            stop.Set();
+            if (thread.Join(2000)) stop.Dispose();
+        }
+
+        internal static double MeasureTimer()
+        {
+            using (var clock = new PointerClock())
+            {
+                if (!clock.Available) return 0;
+                if (!clock.WaitOne(100)) throw new InvalidOperationException("The pointer timer did not start.");
+                var stopwatch = Stopwatch.StartNew();
+                for (int sample = 0; sample < 25; sample++)
+                    if (!clock.WaitOne(100)) throw new InvalidOperationException("The pointer timer stopped.");
+                return stopwatch.Elapsed.TotalMilliseconds / 25.0;
+            }
+        }
+
+        private sealed class PointerClock : WaitHandle
+        {
+            internal bool Available { get; private set; }
+
+            internal PointerClock()
+            {
+                IntPtr timer = CreateWaitableTimerEx(IntPtr.Zero, null, 2, 0x100002);
+                if (timer == IntPtr.Zero) return;
+                SafeWaitHandle = new SafeWaitHandle(timer, true);
+                long first = -40000; // 4 ms, expressed in 100 ns intervals.
+                Available = SetWaitableTimer(timer, ref first, 4, IntPtr.Zero, IntPtr.Zero, false);
+            }
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+            private static extern IntPtr CreateWaitableTimerEx(IntPtr attributes, string name, uint flags, uint access);
+
+            [DllImport("kernel32.dll")]
+            private static extern bool SetWaitableTimer(IntPtr timer, ref long due, int period,
+                IntPtr completion, IntPtr argument, bool resume);
+        }
+    }
+}

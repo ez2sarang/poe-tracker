@@ -7,10 +7,6 @@ namespace YoloMouse.PoETrail
 {
     internal sealed class TrailRenderer : IDisposable
     {
-        private const double LifetimeSeconds = 0.35;
-        private const double CycleSeconds = 2.0;
-        private const int ParticleSize = 43;
-        private const int CursorOffset = 51;
         private const int MaxParticles = 96;
         private const double ParticleSpacing = 6.0;
         private const double JumpDistance = 300.0;
@@ -25,13 +21,46 @@ namespace YoloMouse.PoETrail
             Color.FromArgb(224, 109, 255),
         };
 
+        private static readonly Color[] Cyberpunk = { Color.HotPink, Color.Cyan, Color.MediumSlateBlue };
+        private static readonly Color[] Arcane = { Color.MediumPurple, Color.DeepSkyBlue, Color.Orchid };
+        private static readonly Color[] Bloom = { Color.PaleVioletRed, Color.PeachPuff, Color.MediumAquamarine };
+
         private readonly List<Particle> particles = new List<Particle>(MaxParticles);
-        private readonly Bitmap glow = CreateGlow();
+        private Bitmap glow = CreateGlow(43);
         private readonly ImageAttributes tint = new ImageAttributes();
         private readonly ColorMatrix matrix = new ColorMatrix();
+        private Color[] palette = Rainbow;
+        private double lifetimeSeconds = 0.35;
+        private double cycleSeconds = 2.0;
+        private int particleSize = 43;
+        private int cursorOffset = 51;
         private Point previousCursor;
         private double previousTime;
         private bool tracking;
+
+        internal void Configure(Settings settings)
+        {
+            switch (settings.Theme)
+            {
+                case "Cyberpunk": palette = Cyberpunk; break;
+                case "Arcane": palette = Arcane; break;
+                case "Bloom": palette = Bloom; break;
+                default: palette = Rainbow; break;
+            }
+
+            lifetimeSeconds = settings.LifeMillis / 1000.0;
+            cycleSeconds = palette.Length / settings.Cycle;
+            cursorOffset = settings.Offset;
+            int size = (int)Math.Round(settings.TrailSize * (128.0 / 96.0));
+            if (size != particleSize)
+            {
+                Bitmap replacement = CreateGlow(size);
+                glow.Dispose();
+                glow = replacement;
+                particleSize = size;
+            }
+            Reset();
+        }
 
         internal void Reset()
         {
@@ -62,7 +91,7 @@ namespace YoloMouse.PoETrail
             }
 
             int expired = 0;
-            while (expired < particles.Count && now - particles[expired].Time >= LifetimeSeconds)
+            while (expired < particles.Count && now - particles[expired].Time >= lifetimeSeconds)
                 expired++;
             if (expired > 0) particles.RemoveRange(0, expired);
 
@@ -86,10 +115,10 @@ namespace YoloMouse.PoETrail
             {
                 double portion = i / (double)count;
                 var center = new Point(
-                    (int)Math.Round(from.X + dx * portion) + CursorOffset,
-                    (int)Math.Round(from.Y + dy * portion) + CursorOffset);
+                    (int)Math.Round(from.X + dx * portion) + cursorOffset,
+                    (int)Math.Round(from.Y + dy * portion) + cursorOffset);
                 double time = start + (end - start) * portion;
-                particles.Add(new Particle(center, time, color));
+                particles.Add(new Particle(center, time, color, particleSize));
             }
         }
 
@@ -97,7 +126,7 @@ namespace YoloMouse.PoETrail
         {
             foreach (Particle particle in particles)
             {
-                double progress = (now - particle.Time) / LifetimeSeconds;
+                double progress = (now - particle.Time) / lifetimeSeconds;
                 if (progress >= 1.0) continue;
                 Rectangle bounds = particle.Bounds;
                 bounds.Offset(-frame.X, -frame.Y);
@@ -106,16 +135,16 @@ namespace YoloMouse.PoETrail
                 matrix.Matrix22 = particle.Color.B / 255f;
                 matrix.Matrix33 = (float)(1.0 - Math.Max(0, progress));
                 tint.SetColorMatrix(matrix);
-                graphics.DrawImage(glow, bounds, 0, 0, ParticleSize, ParticleSize, GraphicsUnit.Pixel, tint);
+                graphics.DrawImage(glow, bounds, 0, 0, particleSize, particleSize, GraphicsUnit.Pixel, tint);
             }
         }
 
-        private static Bitmap CreateGlow()
+        private static Bitmap CreateGlow(int size)
         {
-            var sprite = new Bitmap(ParticleSize, ParticleSize, PixelFormat.Format32bppArgb);
-            double radius = ParticleSize / 2.0;
-            for (int y = 0; y < ParticleSize; y++)
-            for (int x = 0; x < ParticleSize; x++)
+            var sprite = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            double radius = size / 2.0;
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
             {
                 double dx = (x + 0.5 - radius) / radius;
                 double dy = (y + 0.5 - radius) / radius;
@@ -127,13 +156,13 @@ namespace YoloMouse.PoETrail
             return sprite;
         }
 
-        private static Color GetRainbowColor(double time)
+        private Color GetRainbowColor(double time)
         {
-            double phase = (time / CycleSeconds) % 1.0;
-            double position = phase * Rainbow.Length;
+            double phase = (time / cycleSeconds) % 1.0;
+            double position = phase * palette.Length;
             int index = (int)position;
-            Color first = Rainbow[index];
-            Color second = Rainbow[(index + 1) % Rainbow.Length];
+            Color first = palette[index];
+            Color second = palette[(index + 1) % palette.Length];
             double amount = position - index;
             return Color.FromArgb(
                 (int)(first.R + (second.R - first.R) * amount),
@@ -153,10 +182,9 @@ namespace YoloMouse.PoETrail
             internal readonly double Time;
             internal readonly Color Color;
 
-            internal Particle(Point center, double time, Color color)
+            internal Particle(Point center, double time, Color color, int size)
             {
-                Bounds = new Rectangle(center.X - ParticleSize / 2, center.Y - ParticleSize / 2,
-                    ParticleSize, ParticleSize);
+                Bounds = new Rectangle(center.X - size / 2, center.Y - size / 2, size, size);
                 Time = time;
                 Color = color;
             }

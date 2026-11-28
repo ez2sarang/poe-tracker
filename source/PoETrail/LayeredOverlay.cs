@@ -17,11 +17,11 @@ namespace YoloMouse.PoETrail
         private Bitmap surface;
         private bool visible;
 
-        internal LayeredOverlay()
+        internal LayeredOverlay(string caption = "YoloMouse PoE Plasma Trail")
         {
             CreateHandle(new CreateParams
             {
-                Caption = "YoloMouse PoE Plasma Trail",
+                Caption = caption,
                 Style = unchecked((int)0x80000000), // WS_POPUP
                 ExStyle = 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080 | 0x00000008,
                 Width = 1,
@@ -71,6 +71,12 @@ namespace YoloMouse.PoETrail
             if (!visible) return;
             Win32.ShowWindow(Handle, 0);
             visible = false;
+        }
+
+        internal void MoveTo(Point point)
+        {
+            if (!Win32.SetWindowPos(Handle, Topmost, point.X, point.Y, 0, 0, 0x0010 | 0x0001 | 0x0200))
+                throw new Win32Exception();
         }
 
         private void EnsureSurface(Size size)
@@ -180,6 +186,7 @@ namespace YoloMouse.PoETrail
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point point);
         [DllImport("user32.dll")] internal static extern bool GetClientRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr window, out Rect rect);
         [DllImport("user32.dll")] internal static extern bool ClientToScreen(IntPtr window, ref Point point);
         [DllImport("user32.dll")] internal static extern IntPtr WindowFromPoint(Point point);
 

@@ -9,7 +9,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PoE 플라즈마 잔상")]
-[assembly: AssemblyVersion("0.11.3.2")]
+[assembly: AssemblyVersion("0.11.3.4")]
 
 namespace YoloMouse.PoETrail
 {
@@ -18,6 +18,7 @@ namespace YoloMouse.PoETrail
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 4 && args[0] == "--watch-cursor") return CursorVisibility.Watch(args);
             try { Win32.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
             catch (EntryPointNotFoundException) { Win32.SetProcessDPIAware(); }
             Application.EnableVisualStyles();
@@ -53,11 +54,12 @@ namespace YoloMouse.PoETrail
                     throw new InvalidOperationException("The visible trail was not clipped to the target.");
 
                 var cursor = new Point(-42, -32);
-                using (Bitmap pointer = PurplePointer.Load())
-                using (Icon trayIcon = PurplePointer.MakeTrayIcon(pointer))
+                Point hotspot;
+                using (Bitmap pointer = LegacyPointer.Load(7, 64, out hotspot))
+                using (Icon trayIcon = LegacyPointer.MakeTrayIcon(pointer))
                 {
                     Color purple = pointer.GetPixel(28, 24);
-                    if (pointer.Size != new Size(64, 64) ||
+                    if (pointer.Size != new Size(64, 64) || hotspot != Point.Empty ||
                         purple.A < 240 || purple.B <= purple.R || purple.R <= purple.G ||
                         pointer.GetPixel(4, 60).A != 0)
                         throw new InvalidOperationException("Expected the legacy purple cursor and transparent edges.");
@@ -78,6 +80,13 @@ namespace YoloMouse.PoETrail
                         bitmap.Save(Path.ChangeExtension(reportPath, ".png"), ImageFormat.Png);
                     }
                 }
+                for (int asset = 0; asset < 40; asset++)
+                {
+                    using (Bitmap small = LegacyPointer.Load(asset, 16, out hotspot))
+                    using (Bitmap large = LegacyPointer.Load(asset, 128, out hotspot))
+                        if (small.Width != 16 || large.Width != 128)
+                            throw new InvalidOperationException("A bundled cursor size did not load.");
+                }
 
                 var workArea = Screen.PrimaryScreen.WorkingArea;
                 var bounds = new Rectangle(workArea.Left + 20, workArea.Top + 20, 56, 32);
@@ -85,12 +94,21 @@ namespace YoloMouse.PoETrail
                 IntPtr foreground = Win32.GetForegroundWindow();
                 IntPtr underlying = Win32.WindowFromPoint(point);
                 using (var overlay = new LayeredOverlay())
+                using (var visibility = new CursorVisibility(overlay.Handle))
                 {
+                    if (!visibility.Available || visibility.Hidden)
+                        throw new InvalidOperationException("The cursor recovery process did not start.");
                     overlay.Present(bounds, g => g.FillEllipse(Brushes.Fuchsia, 5, 5, 22, 22));
                     if (!overlay.Visible || Win32.GetForegroundWindow() != foreground)
                         throw new InvalidOperationException("Showing the overlay changed focus.");
                     if (Win32.WindowFromPoint(point) != underlying)
                         throw new InvalidOperationException("The overlay intercepted pointer targeting.");
+                    var moved = new Point(bounds.Left + 7, bounds.Top + 11);
+                    overlay.MoveTo(moved);
+                    Win32.Rect actual;
+                    if (!Win32.GetWindowRect(overlay.Handle, out actual) || actual.Left != moved.X ||
+                        actual.Top != moved.Y || actual.Right - actual.Left != bounds.Width)
+                        throw new InvalidOperationException("Moving the cached surface changed its size or position.");
                     overlay.Hide();
                     if (overlay.Visible) throw new InvalidOperationException("The overlay stayed open.");
                 }
@@ -102,7 +120,12 @@ namespace YoloMouse.PoETrail
                 if (renderer.Update(new Point(320, 20), jumpClip, 1.02).IsEmpty ||
                     !renderer.Update(new Point(621, 20), jumpClip, 1.04).IsEmpty)
                     throw new InvalidOperationException("Unexpected behavior at the 300px jump boundary.");
-                File.WriteAllText(reportPath, "PASS: layer, focus, hit test, particle offset and fade, original 64px purple cursor.\r\n", Encoding.UTF8);
+                double interval = PointerFollower.MeasureTimer();
+                string summary = "PASS: move without redraw, focus, hit test, cursor variants, particle fade and recovery.\r\n";
+                summary += interval == 0 ? "Pointer timer: fallback.\r\n" :
+                    String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "Pointer timer: {0:F2} ms average.\r\n", interval);
+                File.WriteAllText(reportPath, summary, Encoding.UTF8);
                 return 0;
             }
             catch (Exception ex)
@@ -123,25 +146,28 @@ namespace YoloMouse.PoETrail
         private readonly TrailRenderer renderer = new TrailRenderer();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 12 };
-        private readonly Bitmap pointerImage = PurplePointer.Load();
+        private readonly PointerFollower pointerFollower;
         private readonly Icon icon;
         private readonly NotifyIcon tray;
         private IntPtr checkedWindow;
         private IntPtr activeGame;
         private bool insideGame;
         private bool enabled = true;
-        private bool drewTrail;
-        private Point drawnCursor;
-        private Rectangle drawnGame;
+        private Settings options = Settings.Load();
 
         internal TrailContext()
         {
-            icon = PurplePointer.MakeTrayIcon(pointerImage);
+            Point hotspot;
+            using (Bitmap image = LegacyPointer.Load(options.CursorAsset, options.CursorSize, out hotspot))
+                icon = LegacyPointer.MakeTrayIcon(image);
+            renderer.Configure(options);
+            pointerFollower = new PointerFollower(options);
             var toggle = new MenuItem("PoE 커서·잔상 켜기") { Checked = true };
             toggle.Click += (sender, args) =>
             {
                 enabled = !enabled;
                 toggle.Checked = enabled;
+                pointerFollower.SetEnabled(enabled);
                 if (!enabled)
                 {
                     timer.Stop();
@@ -149,15 +175,51 @@ namespace YoloMouse.PoETrail
                 }
                 else timer.Start();
             };
-            var menu = new ContextMenu(new[] { toggle, new MenuItem("종료", (sender, args) => ExitThread()) });
+            var menu = new ContextMenu(new[]
+            {
+                toggle,
+                new MenuItem("설정...", (sender, args) => ShowSettings()),
+                new MenuItem("종료", (sender, args) => ExitThread())
+            });
             tray = new NotifyIcon { Icon = icon, Text = "PoE 플라즈마 잔상", ContextMenu = menu, Visible = true };
+            tray.DoubleClick += (sender, args) => ShowSettings();
             timer.Tick += Tick;
             timer.Start();
         }
 
+        private void ShowSettings()
+        {
+            using (var form = new SettingsForm(options))
+            {
+                form.ApplyRequested += (sender, args) => ApplyOptions(form.Options);
+                if (form.ShowDialog() == DialogResult.OK) ApplyOptions(form.Options);
+            }
+        }
+
+        private void ApplyOptions(Settings updated)
+        {
+            try
+            {
+                var next = updated.Copy();
+                next.Save();
+                options = next;
+                renderer.Configure(next);
+                pointerFollower.Configure(next);
+                Clear();
+            }
+            catch (IOException error)
+            {
+                tray.ShowBalloonTip(3500, "설정을 저장하지 못했습니다", error.Message, ToolTipIcon.Warning);
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                tray.ShowBalloonTip(3500, "설정을 저장하지 못했습니다", error.Message, ToolTipIcon.Warning);
+            }
+        }
+
         private void Tick(object sender, EventArgs args)
         {
-            if (!enabled) return;
+            if (!enabled || !options.TrailEnabled) return;
             IntPtr foreground = Win32.GetForegroundWindow();
             if (foreground != checkedWindow)
             {
@@ -181,20 +243,8 @@ namespace YoloMouse.PoETrail
                 double now = clock.Elapsed.TotalSeconds;
                 var cursor = new Point(pointer.X, pointer.Y);
                 Rectangle trail = renderer.Update(cursor, bounds, now);
-                if (trail.IsEmpty && !drewTrail && overlay.Visible &&
-                    cursor == drawnCursor && bounds == drawnGame)
-                    return;
-
-                var visibleCursor = Rectangle.Intersect(new Rectangle(cursor, pointerImage.Size), bounds);
-                Rectangle frame = trail.IsEmpty ? visibleCursor : Rectangle.Union(trail, visibleCursor);
-                overlay.Present(frame, graphics =>
-                {
-                    if (!trail.IsEmpty) renderer.Paint(graphics, frame, now);
-                    graphics.DrawImageUnscaled(pointerImage, cursor.X - frame.X, cursor.Y - frame.Y);
-                });
-                drewTrail = !trail.IsEmpty;
-                drawnCursor = cursor;
-                drawnGame = bounds;
+                if (trail.IsEmpty) overlay.Hide();
+                else overlay.Present(trail, graphics => renderer.Paint(graphics, trail, now));
             }
             catch (System.ComponentModel.Win32Exception error)
             {
@@ -204,7 +254,7 @@ namespace YoloMouse.PoETrail
             }
         }
 
-        private static bool IsPoeWindow(IntPtr window)
+        internal static bool IsPoeWindow(IntPtr window)
         {
             if (window == IntPtr.Zero) return false;
             var className = new StringBuilder(64);
@@ -221,7 +271,7 @@ namespace YoloMouse.PoETrail
             catch (ArgumentException) { return false; }
         }
 
-        private static bool GetBounds(IntPtr window, out Rectangle bounds)
+        internal static bool GetBounds(IntPtr window, out Rectangle bounds)
         {
             bounds = Rectangle.Empty;
             Win32.Rect client;
@@ -235,7 +285,6 @@ namespace YoloMouse.PoETrail
         private void Clear()
         {
             insideGame = false;
-            drewTrail = false;
             renderer.Reset();
             overlay.Hide();
         }
@@ -245,11 +294,11 @@ namespace YoloMouse.PoETrail
             if (disposing)
             {
                 timer.Dispose();
+                pointerFollower.Dispose();
                 tray.Visible = false;
                 tray.ContextMenu.Dispose();
                 tray.Dispose();
                 icon.Dispose();
-                pointerImage.Dispose();
                 renderer.Dispose();
                 overlay.Dispose();
             }

@@ -5,13 +5,11 @@ using System.Reflection;
 
 namespace YoloMouse.PoETrail
 {
-    internal static class PurplePointer
+    internal static class LegacyPointer
     {
-        internal const int Size = 64;
-
-        internal static Bitmap Load()
+        internal static Bitmap Load(int asset, int size, out Point hotspot)
         {
-            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("LegacyCursor"))
+            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("LegacyCursor" + asset))
             using (var reader = new BinaryReader(stream))
             {
                 if (reader.ReadUInt16() != 0 || reader.ReadUInt16() != 2)
@@ -28,20 +26,21 @@ namespace YoloMouse.PoETrail
                     int hotspotY = reader.ReadUInt16();
                     int length = reader.ReadInt32();
                     int offset = reader.ReadInt32();
-                    if (width != Size || height != Size) continue;
+                    if (width != size || height != size) continue;
 
-                    if (hotspotX != 0 || hotspotY != 0 || length <= 0 || offset < 0 ||
+                    if (hotspotX >= width || hotspotY >= height || length <= 0 || offset < 0 ||
                         offset > stream.Length - length)
                         throw new InvalidDataException("Unexpected legacy pointer data.");
 
+                    hotspot = new Point(hotspotX, hotspotY);
                     stream.Position = offset;
-                    return ReadBitmap(reader.ReadBytes(length), colors);
+                    return ReadBitmap(reader.ReadBytes(length), colors, size);
                 }
             }
-            throw new InvalidDataException("The 64px cursor is missing.");
+            throw new InvalidDataException("The selected cursor frame is missing.");
         }
 
-        private static Bitmap ReadBitmap(byte[] pixels, byte colors)
+        private static Bitmap ReadBitmap(byte[] pixels, byte colors, int size)
         {
             // A cursor DIB can be wrapped as an icon to preserve the original alpha.
             using (var stream = new MemoryStream())
@@ -50,18 +49,18 @@ namespace YoloMouse.PoETrail
                 writer.Write((ushort)0);
                 writer.Write((ushort)1);
                 writer.Write((ushort)1);
-                writer.Write((byte)Size);
-                writer.Write((byte)Size);
+                writer.Write((byte)size);
+                writer.Write((byte)size);
                 writer.Write(colors);
                 writer.Write((byte)0);
                 writer.Write((ushort)1);
-                writer.Write((ushort)32);
+                writer.Write(BitConverter.ToUInt16(pixels, 14)); // DIB bit depth
                 writer.Write(pixels.Length);
                 writer.Write(22);
                 writer.Write(pixels);
                 writer.Flush();
                 stream.Position = 0;
-                using (var icon = new Icon(stream, Size, Size)) return icon.ToBitmap();
+                using (var icon = new Icon(stream, size, size)) return icon.ToBitmap();
             }
         }
 
