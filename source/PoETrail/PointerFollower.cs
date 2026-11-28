@@ -131,8 +131,11 @@ namespace YoloMouse.PoETrail
             }
         }
 
+        private int disposeStarted;
+
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref disposeStarted, 1) != 0) return;
             stop.Set();
             if (thread.Join(2000)) stop.Dispose();
         }

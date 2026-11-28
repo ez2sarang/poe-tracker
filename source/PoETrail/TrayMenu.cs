@@ -22,6 +22,8 @@ namespace YoloMouse.PoETrail
         private readonly ToolStripLabel flaskStatus;
         private readonly ToolStripMenuItem cursorToggle;
         private readonly ToolStripMenuItem flaskToggle;
+        private readonly ToolStripMenuItem updateCommand;
+        private readonly ToolStripSeparator updateSeparator = new ToolStripSeparator { Available = false };
         private readonly ToolStripRenderer darkRenderer = new MenuRenderer();
         private readonly Font headingFont;
 
@@ -49,6 +51,12 @@ namespace YoloMouse.PoETrail
             new PointF(5, 3), new PointF(12, 8), new PointF(5, 13)
         }));
         private readonly Bitmap stop = Glyph(Mint, (g, p) => g.DrawRectangle(p, 4, 4, 8, 8));
+        private readonly Bitmap update = Glyph(Mint, (g, p) =>
+        {
+            g.DrawLine(p, 8, 2, 8, 10);
+            g.DrawLines(p, new[] { new PointF(5, 7), new PointF(8, 10), new PointF(11, 7) });
+            g.DrawLines(p, new[] { new PointF(3, 10), new PointF(3, 13), new PointF(13, 13), new PointF(13, 10) });
+        });
         private readonly Bitmap flask = Glyph(Mint, (g, p) =>
         {
             g.DrawLine(p, 5.5f, 2, 10.5f, 2);
@@ -75,7 +83,7 @@ namespace YoloMouse.PoETrail
         internal string CursorSummary { get; private set; }
         internal string FlaskSummary { get; private set; }
 
-        internal TrayMenu(Action editCursor, Action toggleCursor, Action toggleFlask, Action editFlask, Action exit)
+        internal TrayMenu(Action editCursor, Action toggleCursor, Action toggleFlask, Action editFlask, Action applyUpdate, Action exit)
         {
             AccessibleName = Program.ProductName;
             Font = SystemFonts.MenuFont;
@@ -89,9 +97,14 @@ namespace YoloMouse.PoETrail
             flaskStatus = Label("", null);
             cursorToggle = Command("커서·잔상 끄기", power, toggleCursor);
             flaskToggle = Command("자동 물약 시작", play, toggleFlask);
+            updateCommand = Command("", update, applyUpdate);
+            updateCommand.Available = false;
+            updateCommand.ForeColor = Mint;
             Items.AddRange(new ToolStripItem[] {
                 heading,
                 new ToolStripSeparator(),
+                updateCommand,
+                updateSeparator,
                 cursorStatus,
                 Command("커서 모양·잔상 설정…", settings, editCursor),
                 cursorToggle,
@@ -103,6 +116,18 @@ namespace YoloMouse.PoETrail
                 Command("종료", close, exit)
             });
             ApplyAppearance();
+        }
+
+        internal void SetUpdate(string title, bool enabled)
+        {
+            bool available = !String.IsNullOrEmpty(title);
+            if (available) SetText(updateCommand, title);
+            if (updateCommand.Enabled != enabled) updateCommand.Enabled = enabled;
+            if (updateCommand.Available != available)
+            {
+                updateCommand.Available = available;
+                updateSeparator.Available = available;
+            }
         }
 
         internal void UpdateState(bool enabled, Settings options, string status, bool running, bool canToggle)
@@ -164,6 +189,7 @@ namespace YoloMouse.PoETrail
         {
             cursorStatus.ForeColor = highContrast ? SystemColors.MenuText : cursorTone;
             flaskStatus.ForeColor = highContrast ? SystemColors.MenuText : flaskTone;
+            updateCommand.ForeColor = highContrast ? SystemColors.MenuText : Mint;
         }
 
         private static void SetText(ToolStripItem item, string text)
@@ -210,6 +236,7 @@ namespace YoloMouse.PoETrail
             power.Dispose();
             play.Dispose();
             stop.Dispose();
+            update.Dispose();
             flask.Dispose();
             close.Dispose();
         }

@@ -1,11 +1,10 @@
 using System;
 using System.Drawing;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace YoloMouse.PoETrail
 {
-    internal sealed class SettingsForm : Form
+    internal sealed class SettingsForm : SettingsWindow
     {
         private static readonly string[] Shapes = { "화살표", "원형 조준점", "십자 조준점", "모서리 조준점" };
         private static readonly string[] Colors =
@@ -14,15 +13,6 @@ namespace YoloMouse.PoETrail
             "빨간색", "파란색", "보라색", "회색", "반전 문양"
         };
         private static readonly string[] ThemeLabels = { "무지개", "사이버펑크", "비전", "블룸" };
-        private static readonly bool HighContrast = SystemInformation.HighContrast;
-        private static readonly Color WindowColor = HighContrast ? SystemColors.Window : Color.FromArgb(22, 28, 39);
-        private static readonly Color PanelColor = HighContrast ? SystemColors.Control : Color.FromArgb(32, 41, 56);
-        private static readonly Color TextColor = HighContrast ? SystemColors.WindowText : Color.FromArgb(243, 246, 252);
-        private static readonly Color MutedColor = HighContrast ? SystemColors.WindowText : Color.FromArgb(174, 186, 205);
-        private static readonly Color BorderColor = HighContrast ? SystemColors.WindowText : Color.FromArgb(57, 70, 91);
-        private static readonly Color AccentColor = HighContrast ? SystemColors.Highlight : Color.FromArgb(194, 173, 255);
-        private static readonly Color AccentText = HighContrast ? SystemColors.HighlightText : Color.FromArgb(21, 15, 36);
-
         private readonly CursorChoice[] shapeChoices = new CursorChoice[Shapes.Length];
         private readonly CursorChoice[] colorChoices = new CursorChoice[Colors.Length];
         private readonly CheckBox pointerEnabled = Toggle("커스텀 커서 표시");
@@ -45,40 +35,16 @@ namespace YoloMouse.PoETrail
         internal event EventHandler ApplyRequested;
 
         internal SettingsForm(Settings current)
+            : base("PoE 커서·잔상 설정", new Size(1000, 620), new Size(850, 585))
         {
             Options = current.Copy();
-            Text = "PoE 커서·잔상 설정";
-            Font = SystemFonts.MessageBoxFont;
-            BackColor = WindowColor;
-            ForeColor = TextColor;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96f, 96f);
-            StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(1000, 620);
-            MinimumSize = new Size(850, 585);
-            ShowInTaskbar = false;
-            MinimizeBox = false;
-            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-
-            var root = Stack(4);
-            root.Dock = DockStyle.Fill;
-            root.AutoSize = false;
-            root.Padding = new Padding(24, 19, 24, 15);
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 12));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Add(root, Heading("PoE 커서·잔상 설정", 19, new Padding(0, 0, 0, 3)), 0);
-
             var columnLayout = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, Margin = Padding.Empty };
             columnLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57));
             columnLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43));
             columnLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             columnLayout.Controls.Add(BuildEditor(), 0, 0);
             columnLayout.Controls.Add(BuildPreview(), 1, 0);
-            Add(root, columnLayout, 2);
-            Add(root, BuildFooter(), 3);
-            Controls.Add(root);
+            SetContent(columnLayout, BuildFooter());
 
             foreach (var input in new[] { cursorSize, trailSize, lifeMillis, cycle, offset })
                 input.ValueChanged += (sender, args) => RefreshPreview();
@@ -235,19 +201,8 @@ namespace YoloMouse.PoETrail
 
         private Control BuildFooter()
         {
-            var footer = new TableLayoutPanel
-            {
-                Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 1,
-                Margin = new Padding(0, 13, 0, 0)
-            };
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var reset = ActionButton("기본값 복원");
-            reset.Anchor = AnchorStyles.Left;
             reset.Click += (sender, args) => LoadDraft(new Settings());
-            footer.Controls.Add(reset, 0, 0);
-
-            var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
             var cancel = ActionButton("취소");
             var apply = ActionButton("적용");
             var ok = ActionButton("확인", true);
@@ -263,11 +218,9 @@ namespace YoloMouse.PoETrail
                 CommitDraft();
                 DialogResult = DialogResult.OK;
             };
-            buttons.Controls.AddRange(new Control[] { cancel, apply, ok });
-            footer.Controls.Add(buttons, 1, 0);
             AcceptButton = ok;
             CancelButton = cancel;
-            return footer;
+            return Footer(reset, cancel, apply, ok);
         }
 
         private void LoadDraft(Settings settings)
@@ -338,67 +291,8 @@ namespace YoloMouse.PoETrail
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
-            {
-                tips.Dispose();
-                Icon icon = Icon;
-                Icon = null;
-                if (icon != null) icon.Dispose();
-            }
+            if (disposing) tips.Dispose();
             base.Dispose(disposing);
-        }
-
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-
-        protected override void OnHandleCreated(EventArgs args)
-        {
-            base.OnHandleCreated(args);
-            const int immersiveDarkMode = 20;
-            const int captionColor = 35;
-            const int captionTextColor = 36;
-            if (HighContrast) return;
-            int dark = 1;
-            int background = ColorTranslator.ToWin32(WindowColor);
-            int foreground = ColorTranslator.ToWin32(TextColor);
-            DwmSetWindowAttribute(Handle, immersiveDarkMode, ref dark, sizeof(int));
-            DwmSetWindowAttribute(Handle, captionColor, ref background, sizeof(int));
-            DwmSetWindowAttribute(Handle, captionTextColor, ref foreground, sizeof(int));
-        }
-
-        private static TableLayoutPanel Stack(int rows)
-        {
-            var table = new TableLayoutPanel
-            {
-                ColumnCount = 1, RowCount = rows, Dock = DockStyle.Top, AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
-            };
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            return table;
-        }
-
-        private static void Add(TableLayoutPanel table, Control control, int row)
-        {
-            table.Controls.Add(control, 0, row);
-        }
-
-        private Label Heading(string text, float size, Padding margin)
-        {
-            var label = LabelFor(text, TextColor, margin);
-            var font = new Font(Font.FontFamily, size, FontStyle.Bold);
-            label.Font = font;
-            label.Disposed += (sender, args) => font.Dispose();
-            return label;
-        }
-
-        private static Label LabelFor(string text, Color color, Padding margin)
-        {
-            return new Label { Text = text, ForeColor = color, AutoSize = true, Margin = margin };
-        }
-
-        private static CheckBox Toggle(string text)
-        {
-            return new CheckBox { Text = text, AutoSize = true, Margin = new Padding(0, 6, 0, 5) };
         }
 
         private static NumericUpDown Number(decimal minimum, decimal maximum, decimal increment, int places = 0)
@@ -466,18 +360,6 @@ namespace YoloMouse.PoETrail
             return row;
         }
 
-        private static Button ActionButton(string text, bool primary = false)
-        {
-            var button = new Button
-            {
-                Text = text, Width = text.Length > 4 ? 105 : 80, Height = 34, FlatStyle = FlatStyle.Flat,
-                BackColor = primary ? AccentColor : PanelColor, ForeColor = primary ? AccentText : TextColor,
-                Cursor = Cursors.Hand, Margin = new Padding(0, 0, 6, 0)
-            };
-            button.FlatAppearance.BorderColor = primary ? AccentColor : BorderColor;
-            return button;
-        }
-
         private sealed class CursorChoice : RadioButton
         {
             private readonly bool showLabel;
@@ -515,9 +397,7 @@ namespace YoloMouse.PoETrail
                 var bounds = ClientRectangle;
                 if (bounds.Width < 4 || bounds.Height < 4) return;
                 Color foreground = Checked && HighContrast ? AccentText : TextColor;
-                Color background = Checked
-                    ? (HighContrast ? AccentColor : Color.FromArgb(49, 42, 73))
-                    : (hover ? PanelColor : WindowColor);
+                Color background = Checked ? SelectionColor : (hover ? PanelColor : WindowColor);
                 args.Graphics.Clear(background);
                 using (var pen = new Pen(Checked ? AccentColor : BorderColor, Checked ? 2f : 1f))
                     args.Graphics.DrawRectangle(pen, 1, 1, bounds.Width - 3, bounds.Height - 3);

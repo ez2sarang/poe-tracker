@@ -10,7 +10,6 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PoE 커서·물약 도우미")]
-[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace YoloMouse.PoETrail
 {
@@ -38,7 +37,7 @@ namespace YoloMouse.PoETrail
                 {
                     using (var process = Process.GetCurrentProcess())
                     using (var request = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventPrefix + process.Id))
-                    using (var context = new TrailContext(request))
+                    using (var context = new TrailContext(request, args.Length == 1 && args[0] == "--resume-flasks"))
                         Application.Run(context);
                     return 0;
                 }
@@ -212,6 +211,7 @@ namespace YoloMouse.PoETrail
         private readonly System.Windows.Forms.Timer serviceTimer = new System.Windows.Forms.Timer { Interval = 350 };
         private readonly EventWaitHandle exitRequest;
         private readonly FlaskWorker flasks = new FlaskWorker();
+        private readonly UpdateManager updates = new UpdateManager(Assembly.GetExecutingAssembly().GetName().Version);
         private readonly TrayMenu menu;
         private readonly PointerFollower pointerFollower;
         private readonly Icon icon;
@@ -221,17 +221,18 @@ namespace YoloMouse.PoETrail
         private bool insideGame;
         private bool enabled = true;
         private bool restartFlasks;
+        private bool disposed;
         private Form settingsDialog;
         private Settings options = Settings.Load();
         private FlaskOptions flaskOptions = FlaskOptions.Load();
 
-        internal TrailContext(EventWaitHandle exitRequest)
+        internal TrailContext(EventWaitHandle exitRequest, bool resumeFlasks)
         {
             this.exitRequest = exitRequest;
             icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             renderer.Configure(options);
             pointerFollower = new PointerFollower(options);
-            menu = new TrayMenu(ShowSettings, ToggleCursor, ToggleFlasks, ShowFlaskSettings, CloseTray);
+            menu = new TrayMenu(ShowSettings, ToggleCursor, ToggleFlasks, ShowFlaskSettings, BeginUpdate, CloseTray);
             menu.Opening += (sender, args) => RefreshTrayMenu();
             tray = new NotifyIcon { Icon = icon, Text = Program.ProductName, ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += (sender, args) => ShowSettings();
@@ -248,9 +249,13 @@ namespace YoloMouse.PoETrail
                     restartFlasks = false;
                     RunFlaskAction(() => flasks.Start(flaskOptions));
                 }
+                updates.Poll();
+                string updateError = updates.TakeError();
+                if (updateError != null)
+                    tray.ShowBalloonTip(4000, "업데이트", updateError, ToolTipIcon.Warning);
                 RefreshTrayMenu();
             };
-            if (flaskOptions.AutoStart) RunFlaskAction(() => flasks.Start(flaskOptions));
+            if (flaskOptions.AutoStart || resumeFlasks) RunFlaskAction(() => flasks.Start(flaskOptions));
             RefreshTrayMenu();
             serviceTimer.Start();
             timer.Tick += Tick;
@@ -283,8 +288,15 @@ namespace YoloMouse.PoETrail
         {
             string status = restartFlasks ? "설정 적용 중" : flasks.Status;
             menu.UpdateState(enabled, options, status, flasks.OwnedRunning, flasks.CanToggle && !restartFlasks);
+            menu.SetUpdate(updates.MenuText, updates.CanInstall);
             string tooltip = Program.ProductName + "\n" + menu.CursorSummary + " · " + menu.FlaskSummary;
             if (tray.Text != tooltip) tray.Text = tooltip;
+        }
+
+        private void BeginUpdate()
+        {
+            updates.BeginInstall(flasks.OwnedRunning);
+            RefreshTrayMenu();
         }
 
         private void RunFlaskAction(Action action)
@@ -446,12 +458,14 @@ namespace YoloMouse.PoETrail
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !disposed)
             {
+                disposed = true;
                 serviceTimer.Dispose();
                 timer.Dispose();
                 pointerFollower.Dispose();
                 tray.Visible = false;
+                updates.Dispose();
                 flasks.Dispose();
                 tray.ContextMenuStrip = null;
                 menu.Dispose();

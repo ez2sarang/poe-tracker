@@ -1,8 +1,7 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Management;
@@ -83,58 +82,6 @@ namespace YoloMouse.PoETrail
             for (int i = 0; i < 5; i++)
                 if ((SkipSlotsMask & (1 << i)) != 0) slots.Add((i + 1).ToString(CultureInfo.InvariantCulture));
             return String.Join(",", slots.ToArray());
-        }
-    }
-
-    internal sealed class FlaskSettingsForm : Form
-    {
-        private readonly CheckBox autoStart = new CheckBox { Text = "트레이를 열 때 자동 물약 시작", AutoSize = true };
-        private readonly CheckBox shortcut = new CheckBox { Text = "Ctrl + 휠 클릭 단축키 사용", AutoSize = true };
-        private readonly CheckBox[] slots = new CheckBox[5];
-
-        internal FlaskOptions Options
-        {
-            get
-            {
-                var result = new FlaskOptions { AutoStart = autoStart.Checked, Shortcut = shortcut.Checked };
-                for (int i = 0; i < slots.Length; i++)
-                    if (slots[i].Checked) result.SkipSlotsMask |= 1 << i;
-                return result;
-            }
-        }
-
-        internal FlaskSettingsForm(FlaskOptions options)
-        {
-            Text = "자동 물약 설정";
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoSize = true;
-            AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = MinimizeBox = ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            autoStart.Checked = options.AutoStart;
-            shortcut.Checked = options.Shortcut;
-            var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(14) };
-            panel.Controls.Add(autoStart);
-            panel.Controls.Add(shortcut);
-            panel.Controls.Add(new Label { Text = "이동속도 물약 자동 사용에서 제외할 슬롯", AutoSize = true, Margin = new Padding(3, 14, 3, 3) });
-            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-            for (int i = 0; i < slots.Length; i++)
-            {
-                slots[i] = new CheckBox { Text = (i + 1) + "번", AutoSize = true, Checked = (options.SkipSlotsMask & (1 << i)) != 0 };
-                row.Controls.Add(slots[i]);
-            }
-            panel.Controls.Add(row);
-            panel.Controls.Add(new Label { Text = "마나 물약은 점유를 제외한 최대 마나의 25% 이하에서 사용합니다.", AutoSize = true });
-            var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right, Margin = new Padding(0, 14, 0, 0) };
-            var ok = new Button { Text = "확인", DialogResult = DialogResult.OK, AutoSize = true };
-            var cancel = new Button { Text = "취소", DialogResult = DialogResult.Cancel, AutoSize = true };
-            buttons.Controls.Add(ok);
-            buttons.Controls.Add(cancel);
-            panel.Controls.Add(buttons);
-            Controls.Add(panel);
-            AcceptButton = ok;
-            CancelButton = cancel;
         }
     }
 

@@ -6,11 +6,14 @@ SetCompressorDictSize 32
 
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 
 !define APP "PoE 커서·물약 도우미"
 !define EXE "PoEPlasmaTrail.exe"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\PoETrayHelper"
-!define VERSION "1.1.0"
+!ifndef VERSION
+    !error "Build using build-installer.ps1 so installer metadata matches the application."
+!endif
 
 Name "${APP}"
 OutFile "..\out\PoE-Cursor-Flask-Setup.exe"
@@ -73,6 +76,29 @@ ready:
     WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
 SectionEnd
+
+Function .onInstSuccess
+    IfSilent 0 finished
+    ${GetParameters} $1
+    ClearErrors
+    ${GetOptions} $1 "/POEUPDATE" $2
+    ${IfNot} ${Errors}
+        ClearErrors
+        ${GetOptions} $1 "/RESUMEFLASKS" $2
+        StrCpy $3 ""
+        ${IfNot} ${Errors}
+            StrCpy $3 " --resume-flasks"
+        ${EndIf}
+        ClearErrors
+        Exec '"$INSTDIR\${EXE}"$3'
+        IfErrors launchError finished
+    ${EndIf}
+    Goto finished
+launchError:
+    SetErrorLevel 1
+finished:
+    ClearErrors
+FunctionEnd
 
 Section "Uninstall"
     SetShellVarContext current

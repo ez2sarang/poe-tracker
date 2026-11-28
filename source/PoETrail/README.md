@@ -14,11 +14,18 @@ YoloMouse 0.11.3 포크의 커서·잔상과 PoE 1 자동 물약을 Windows 트�
 
 자동 물약은 처음 설치할 때 꺼져 있습니다. 다시 설치하거나 제거해도 사용자 설정과 물약 기록은 보존됩니다. 기록은 `%LOCALAPPDATA%\PoE-Campaign\run-logs` 아래에 저장됩니다.
 
+## 업데이트
+
+도우미는 시작 후와 6시간마다 [GitHub Releases](https://github.com/ez2sarang/poe-tracker/releases)의 최신 정식 버전을 확인합니다. 새 버전이 있으면 트레이 메뉴 위쪽에 업데이트 항목이 나타납니다. 선택하면 설치 파일 크기와 SHA-256을 확인하고, 설정을 보존한 채 업데이트와 트레이 재실행을 진행합니다.
+
+이 PC에서 만든 업데이트는 `%LOCALAPPDATA%\PoE-Helper-Updates`에 게시되며 앱이 45초마다 확인합니다. 현재 실행 버전보다 높은 버전만 표시합니다.
+
 ## 빌드
 
 - 커서 컴파일과 렌더링 점검은 `powershell -NoProfile -File source/PoETrail/build.ps1 -Action Test`로 실행합니다.
 - 전체 설치본은 `powershell -NoProfile -File source/PoETrail/installer/build-installer.ps1`로 생성합니다. NSIS 3.13의 `makensis.exe`를 찾을 수 없으면 `-MakeNsis`로 지정합니다. 기본 물약 소스 디렉터리는 포크의 형제 디렉터리 `path-of-exile-work`입니다. 다른 위치는 `-PoERoot`로 지정합니다. 이 디렉터리에는 트레이 종료와 단축키·슬롯 설정을 지원하는 물약 엔진, 검출 자료, Windows x64 용 Python 3.11.9 및 `numpy==2.4.4`, `Pillow==13.0.0`, `pywin32==311`을 갖춘 `.venv`가 있어야 합니다.
 - 패키지 생성은 배포에 필요한 소스와 검출 이미지 조각만 복사하고 실게임 입력 없이 실행을 검사합니다. 결과는 `source/PoETrail/out/PoE-Cursor-Flask-Setup.exe`에 생성됩니다.
+- 배포할 때 `version.txt`를 올리고 설치본을 다시 빌드합니다. 로컬 업데이트 폴더에 같은 버전의 다른 파일을 덮어쓰지 않습니다. GitHub의 `v1.2.1` 같은 정식 Release에는 해당 버전의 `PoE-Cursor-Flask-Setup-1.2.1.exe`를 첨부합니다. 로컬 배포 없이 설치 파일만 만들려면 `-NoPublish`를 지정합니다.
 
 ## 커서 동작
 

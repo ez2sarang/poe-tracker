@@ -2,7 +2,8 @@
 param(
     [string]$PoERoot,
     [string]$MakeNsis,
-    [switch]$SkipTrayBuild
+    [switch]$SkipTrayBuild,
+    [switch]$NoPublish
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,11 @@ if (!$MakeNsis) {
 }
 $MakeNsis = (Resolve-Path -LiteralPath $MakeNsis).Path
 if (!$SkipTrayBuild) { & (Join-Path $project 'build.ps1') -Action Test }
+$trayBinary = Get-Item -LiteralPath (Join-Path $out 'PoEPlasmaTrail.exe')
+$version = (Get-Content -LiteralPath (Join-Path $project 'version.txt') -Raw).Trim()
+if ($trayBinary.VersionInfo.FileVersion -ne "$version.0") {
+    throw 'The tray executable has a different version. Build it before packaging.'
+}
 $worker = Join-Path $out 'payload/worker'
 & (Join-Path $PSScriptRoot 'worker/build-worker.ps1') -PoERoot $PoERoot -Destination $worker
 
@@ -39,6 +45,10 @@ $remove = foreach ($dir in $directories) {
 }
 [IO.File]::WriteAllLines((Join-Path $out 'delete-worker.nsh'), [string[]]($delete + $remove + '    RMDir "$INSTDIR\worker"'))
 
-& $MakeNsis /INPUTCHARSET UTF8 /V2 (Join-Path $PSScriptRoot 'PoEHelper.nsi')
+& $MakeNsis /INPUTCHARSET UTF8 /V2 "/DVERSION=$version" (Join-Path $PSScriptRoot 'PoEHelper.nsi')
 if ($LASTEXITCODE -ne 0) { throw "NSIS packaging failed with exit code $LASTEXITCODE." }
-Get-Item -LiteralPath (Join-Path $out 'PoE-Cursor-Flask-Setup.exe') | Select-Object FullName, Length
+$installer = Join-Path $out 'PoE-Cursor-Flask-Setup.exe'
+if (!$NoPublish) {
+    & (Join-Path $PSScriptRoot 'publish-update.ps1') -InstallerPath $installer -Version $version
+}
+Get-Item -LiteralPath $installer | Select-Object FullName, Length

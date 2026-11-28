@@ -20,6 +20,17 @@ if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
 }
 
 New-Item -Path $buildDir -ItemType Directory -Force | Out-Null
+$version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'version.txt') -Raw).Trim()
+if ($version -notmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+    @($version.Split('.') | Where-Object { [int]$_ -ge 65535 }).Count -gt 0) {
+    throw 'version.txt must contain a three-part Windows assembly version.'
+}
+$versionSource = Join-Path $buildDir 'AssemblyVersion.cs'
+$attributes = @(
+    ('[assembly: System.Reflection.AssemblyVersion("{0}.0")]' -f $version)
+    ('[assembly: System.Reflection.AssemblyFileVersion("{0}.0")]' -f $version)
+)
+[IO.File]::WriteAllLines($versionSource, $attributes)
 $compileFlags = @(
     '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001'
     '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll'
@@ -27,7 +38,7 @@ $compileFlags = @(
     ('/win32icon:' + (Join-Path $PSScriptRoot 'branding/poe-helper.ico'))
     "/out:$exe"
 )
-& $compiler @compileFlags @legacyCursors @sources
+& $compiler @compileFlags @legacyCursors @sources $versionSource
 if ($LASTEXITCODE -ne 0) { throw "컴파일 실패 ($LASTEXITCODE)" }
 
 if ($Action -in @('Test','Install')) {
@@ -46,5 +57,5 @@ if ($Action -in @('Test','Install')) {
 }
 if ($Action -ne 'Install') { return }
 
-& (Join-Path $PSScriptRoot 'installer/build-installer.ps1') -SkipTrayBuild
+& (Join-Path $PSScriptRoot 'installer/build-installer.ps1') -SkipTrayBuild -NoPublish
 & (Join-Path $buildDir 'PoE-Cursor-Flask-Setup.exe')
