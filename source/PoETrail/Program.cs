@@ -10,7 +10,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PoE 커서·물약 도우미")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace YoloMouse.PoETrail
 {
@@ -212,8 +212,7 @@ namespace YoloMouse.PoETrail
         private readonly System.Windows.Forms.Timer serviceTimer = new System.Windows.Forms.Timer { Interval = 350 };
         private readonly EventWaitHandle exitRequest;
         private readonly FlaskWorker flasks = new FlaskWorker();
-        private readonly MenuItem flaskStatus = new MenuItem { Enabled = false };
-        private readonly MenuItem flaskToggle = new MenuItem();
+        private readonly TrayMenu menu;
         private readonly PointerFollower pointerFollower;
         private readonly Icon icon;
         private readonly NotifyIcon tray;
@@ -232,40 +231,10 @@ namespace YoloMouse.PoETrail
             icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             renderer.Configure(options);
             pointerFollower = new PointerFollower(options);
-            var toggle = new MenuItem("PoE 커서·잔상 켜기") { Checked = true };
-            toggle.Click += (sender, args) =>
-            {
-                enabled = !enabled;
-                toggle.Checked = enabled;
-                pointerFollower.SetEnabled(enabled);
-                if (!enabled)
-                {
-                    timer.Stop();
-                    Clear();
-                }
-                else timer.Start();
-            };
-            var menu = new ContextMenu(new[]
-            {
-                toggle,
-                new MenuItem("커서·잔상 설정…", (sender, args) => ShowSettings()),
-                new MenuItem("-"),
-                flaskStatus,
-                flaskToggle,
-                new MenuItem("자동 물약 설정…", (sender, args) => ShowFlaskSettings()),
-                new MenuItem("-"),
-                new MenuItem("종료", (sender, args) => CloseTray())
-            });
-            tray = new NotifyIcon { Icon = icon, Text = Program.ProductName, ContextMenu = menu, Visible = true };
+            menu = new TrayMenu(ShowSettings, ToggleCursor, ToggleFlasks, ShowFlaskSettings, CloseTray);
+            menu.Opening += (sender, args) => RefreshTrayMenu();
+            tray = new NotifyIcon { Icon = icon, Text = Program.ProductName, ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += (sender, args) => ShowSettings();
-            flaskToggle.Click += (sender, args) =>
-            {
-                if (flasks.OwnedRunning)
-                    RunFlaskAction(() => flasks.RequestStop());
-                else
-                    RunFlaskAction(() => flasks.Start(flaskOptions));
-                RefreshFlaskMenu();
-            };
             serviceTimer.Tick += (sender, args) =>
             {
                 if (exitRequest.WaitOne(0))
@@ -279,20 +248,43 @@ namespace YoloMouse.PoETrail
                     restartFlasks = false;
                     RunFlaskAction(() => flasks.Start(flaskOptions));
                 }
-                RefreshFlaskMenu();
+                RefreshTrayMenu();
             };
             if (flaskOptions.AutoStart) RunFlaskAction(() => flasks.Start(flaskOptions));
-            RefreshFlaskMenu();
+            RefreshTrayMenu();
             serviceTimer.Start();
             timer.Tick += Tick;
             timer.Start();
         }
 
-        private void RefreshFlaskMenu()
+        private void ToggleCursor()
         {
-            flaskStatus.Text = "자동 물약 · " + flasks.Status;
-            flaskToggle.Text = flasks.OwnedRunning ? "자동 물약 중지" : "자동 물약 시작";
-            flaskToggle.Enabled = flasks.CanToggle && !restartFlasks;
+            enabled = !enabled;
+            pointerFollower.SetEnabled(enabled);
+            if (enabled) timer.Start();
+            else
+            {
+                timer.Stop();
+                Clear();
+            }
+            RefreshTrayMenu();
+        }
+
+        private void ToggleFlasks()
+        {
+            if (flasks.OwnedRunning)
+                RunFlaskAction(() => flasks.RequestStop());
+            else
+                RunFlaskAction(() => flasks.Start(flaskOptions));
+            RefreshTrayMenu();
+        }
+
+        private void RefreshTrayMenu()
+        {
+            string status = restartFlasks ? "설정 적용 중" : flasks.Status;
+            menu.UpdateState(enabled, options, status, flasks.OwnedRunning, flasks.CanToggle && !restartFlasks);
+            string tooltip = Program.ProductName + "\n" + menu.CursorSummary + " · " + menu.FlaskSummary;
+            if (tray.Text != tooltip) tray.Text = tooltip;
         }
 
         private void RunFlaskAction(Action action)
@@ -330,7 +322,7 @@ namespace YoloMouse.PoETrail
                             restartFlasks = true;
                         }
                     });
-                    RefreshFlaskMenu();
+                    RefreshTrayMenu();
                 }
                 finally { settingsDialog = null; }
             }
@@ -368,6 +360,7 @@ namespace YoloMouse.PoETrail
                 renderer.Configure(next);
                 pointerFollower.Configure(next);
                 Clear();
+                RefreshTrayMenu();
             }
             catch (IOException error)
             {
@@ -460,7 +453,8 @@ namespace YoloMouse.PoETrail
                 pointerFollower.Dispose();
                 tray.Visible = false;
                 flasks.Dispose();
-                tray.ContextMenu.Dispose();
+                tray.ContextMenuStrip = null;
+                menu.Dispose();
                 tray.Dispose();
                 icon.Dispose();
                 renderer.Dispose();

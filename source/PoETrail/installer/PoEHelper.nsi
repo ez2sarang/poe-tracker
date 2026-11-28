@@ -10,7 +10,7 @@ SetCompressorDictSize 32
 !define APP "PoE 커서·물약 도우미"
 !define EXE "PoEPlasmaTrail.exe"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\PoETrayHelper"
-!define VERSION "1.0.0"
+!define VERSION "1.1.0"
 
 Name "${APP}"
 OutFile "..\out\PoE-Cursor-Flask-Setup.exe"
