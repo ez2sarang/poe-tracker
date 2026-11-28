@@ -1,44 +1,45 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 
 namespace YoloMouse.PoETrail
 {
-    internal sealed class TrailRenderer
+    internal sealed class TrailRenderer : IDisposable
     {
         private const double LifetimeSeconds = 0.35;
-        private const int MaxSamples = 36;
-        private const int MinimumStepSquared = 9;
-        private const int TeleportDistanceSquared = 300 * 300;
-        private const int GlowMargin = 21;
-        private const float HeadGap = 9.0f;
+        private const double CycleSeconds = 2.0;
+        private const int ParticleSize = 43;
+        private const int CursorOffset = 51;
+        private const int MaxParticles = 96;
+        private const double ParticleSpacing = 6.0;
+        private const double JumpDistance = 300.0;
 
-        private static readonly Color[] PlasmaColors =
+        private static readonly Color[] Rainbow =
         {
-            Color.FromArgb(101, 233, 255),
-            Color.FromArgb(74, 129, 255),
-            Color.FromArgb(153, 83, 255),
-            Color.FromArgb(248, 83, 220),
-            Color.FromArgb(255, 139, 125),
-            Color.FromArgb(247, 227, 124),
-            Color.FromArgb(126, 250, 191)
+            Color.FromArgb(255, 116, 121),
+            Color.FromArgb(255, 192, 91),
+            Color.FromArgb(160, 255, 113),
+            Color.FromArgb(84, 237, 241),
+            Color.FromArgb(111, 117, 255),
+            Color.FromArgb(224, 109, 255),
         };
 
-        private readonly List<Sample> samples = new List<Sample>(MaxSamples);
+        private readonly List<Particle> particles = new List<Particle>(MaxParticles);
+        private readonly Bitmap glow = CreateGlow();
+        private readonly ImageAttributes tint = new ImageAttributes();
+        private readonly ColorMatrix matrix = new ColorMatrix();
         private Point previousCursor;
         private double previousTime;
         private bool tracking;
-        private int sequence;
 
         internal void Reset()
         {
-            samples.Clear();
+            particles.Clear();
             tracking = false;
-            sequence = 0;
         }
 
-        internal Rectangle Update(Point cursor, Rectangle clip, double elapsedSeconds)
+        internal Rectangle Update(Point cursor, Rectangle clip, double now)
         {
             if (!clip.Contains(cursor))
             {
@@ -46,203 +47,118 @@ namespace YoloMouse.PoETrail
                 return Rectangle.Empty;
             }
 
-            if (!tracking || elapsedSeconds < previousTime ||
-                DistanceSquared(previousCursor, cursor) > TeleportDistanceSquared)
+            var from = previousCursor;
+            double startTime = previousTime;
+            double dx = cursor.X - (double)from.X;
+            double dy = cursor.Y - (double)from.Y;
+            double distance = Math.Sqrt(dx * dx + dy * dy);
+            previousCursor = cursor;
+            previousTime = now;
+            if (!tracking || now < startTime || distance > JumpDistance)
             {
-                Reset();
+                particles.Clear();
                 tracking = true;
-                previousCursor = cursor;
-                previousTime = elapsedSeconds;
                 return Rectangle.Empty;
             }
 
             int expired = 0;
-            while (expired < samples.Count &&
-                   elapsedSeconds - samples[expired].Time >= LifetimeSeconds)
-            {
+            while (expired < particles.Count && now - particles[expired].Time >= LifetimeSeconds)
                 expired++;
-            }
+            if (expired > 0) particles.RemoveRange(0, expired);
 
-            if (expired > 0)
-            {
-                samples.RemoveRange(0, expired);
-            }
+            if (distance > 0.1) Emit(from, dx, dy, distance, Math.Max(startTime, now - 0.05), now);
+            if (particles.Count == 0) return Rectangle.Empty;
 
-            if (cursor != previousCursor)
-            {
-                if (samples.Count == 0)
-                {
-                    AddSample(previousCursor, Math.Max(previousTime, elapsedSeconds - 0.017));
-                }
-
-                if (DistanceSquared(samples[samples.Count - 1].Position, cursor) >= MinimumStepSquared)
-                {
-                    AddSample(cursor, elapsedSeconds);
-                }
-            }
-
-            previousCursor = cursor;
-            previousTime = elapsedSeconds;
-
-            if (samples.Count < 2)
-            {
-                return Rectangle.Empty;
-            }
-
-            Rectangle bounds = new Rectangle(samples[0].Position, new Size(1, 1));
-            for (int i = 1; i < samples.Count; i++)
-            {
-                bounds = Rectangle.Union(bounds, new Rectangle(samples[i].Position, new Size(1, 1)));
-            }
-
-            bounds.Inflate(GlowMargin, GlowMargin);
-            Rectangle frame = Rectangle.Intersect(bounds, clip);
-            return frame.Width > 0 && frame.Height > 0 ? frame : Rectangle.Empty;
+            Rectangle bounds = particles[0].Bounds;
+            for (int i = 1; i < particles.Count; i++)
+                bounds = Rectangle.Union(bounds, particles[i].Bounds);
+            Rectangle visible = Rectangle.Intersect(bounds, clip);
+            return visible.Width > 0 && visible.Height > 0 ? visible : Rectangle.Empty;
         }
 
-        internal void Paint(Graphics graphics, Rectangle frame, double elapsedSeconds)
+        private void Emit(Point from, double dx, double dy, double distance, double start, double end)
         {
-            if (samples.Count < 2 || frame.Width <= 0 || frame.Height <= 0)
+            int count = (int)Math.Ceiling(distance / ParticleSpacing);
+            int overflow = particles.Count + count - MaxParticles;
+            if (overflow > 0) particles.RemoveRange(0, overflow);
+            Color color = GetRainbowColor(end);
+            for (int i = 1; i <= count; i++)
             {
-                return;
-            }
-
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var pen = new Pen(Color.Transparent))
-            {
-                pen.StartCap = LineCap.Round;
-                pen.EndCap = LineCap.Round;
-                PaintRibbon(graphics, pen, frame, elapsedSeconds, 32.0f, 34, 0.0);
-                PaintRibbon(graphics, pen, frame, elapsedSeconds, 12.5f, 69, 0.25);
-                PaintRibbon(graphics, pen, frame, elapsedSeconds, 4.2f, 149, 0.66);
-            }
-
-            PaintParticles(graphics, frame, elapsedSeconds);
-        }
-
-        private void AddSample(Point position, double time)
-        {
-            if (samples.Count == MaxSamples)
-            {
-                samples.RemoveAt(0);
-            }
-
-            samples.Add(new Sample(position, time, sequence++));
-        }
-
-        private void PaintRibbon(
-            Graphics graphics, Pen pen, Rectangle frame, double now,
-            float maxWidth, int maxAlpha, double whiteMix)
-        {
-            int endIndex = samples.Count - 1;
-            for (int i = 1; i <= endIndex; i++)
-            {
-                Sample start = samples[i - 1];
-                Sample end = samples[i];
-                double time = (start.Time + end.Time) / 2.0;
-                double remaining = 1.0 - (now - time) / LifetimeSeconds;
-                if (remaining <= 0)
-                {
-                    continue;
-                }
-
-                PointF from = new PointF(start.Position.X - frame.X, start.Position.Y - frame.Y);
-                PointF to = new PointF(end.Position.X - frame.X, end.Position.Y - frame.Y);
-                double length = Math.Sqrt(DistanceSquared(start.Position, end.Position));
-                if (i == endIndex)
-                {
-                    double trim = Math.Min(HeadGap, length * 0.45) / length;
-                    to.X -= (float)((to.X - from.X) * trim);
-                    to.Y -= (float)((to.Y - from.Y) * trim);
-                }
-
-                double strength = remaining * remaining;
-                pen.Width = Math.Max(0.7f, maxWidth * (float)Math.Sqrt(remaining));
-                double coverage = Math.Min(1.0, length / Math.Max(4.0, pen.Width * 0.42));
-                int opacity = (int)(maxAlpha * strength * coverage);
-                if (opacity == 0)
-                {
-                    continue;
-                }
-
-                Color hue = GetPlasmaColor(time, remaining);
-                pen.Color = Color.FromArgb(opacity, Mix(hue, Color.White, whiteMix));
-                graphics.DrawLine(pen, from, to);
+                double portion = i / (double)count;
+                var center = new Point(
+                    (int)Math.Round(from.X + dx * portion) + CursorOffset,
+                    (int)Math.Round(from.Y + dy * portion) + CursorOffset);
+                double time = start + (end - start) * portion;
+                particles.Add(new Particle(center, time, color));
             }
         }
 
-        private void PaintParticles(Graphics graphics, Rectangle frame, double now)
+        internal void Paint(Graphics graphics, Rectangle frame, double now)
         {
-            using (var brush = new SolidBrush(Color.Transparent))
+            foreach (Particle particle in particles)
             {
-                for (int i = 1; i < samples.Count - 1; i++)
-                {
-                    Sample sample = samples[i];
-                    if (sample.Sequence % 5 != 0)
-                    {
-                        continue;
-                    }
-
-                    double age = now - sample.Time;
-                    double remaining = 1.0 - age / 0.22;
-                    if (remaining <= 0)
-                    {
-                        continue;
-                    }
-
-                    Point previous = samples[i - 1].Position;
-                    double dx = sample.Position.X - previous.X;
-                    double dy = sample.Position.Y - previous.Y;
-                    double distance = Math.Sqrt(dx * dx + dy * dy);
-                    double drift = (sample.Sequence % 2 == 0 ? 1 : -1) * (3 + age * 43);
-                    float x = (float)(sample.Position.X - frame.X - dy / distance * drift);
-                    float y = (float)(sample.Position.Y - frame.Y + dx / distance * drift);
-                    float size = (float)(1.2 + remaining * 2.2);
-                    brush.Color = Color.FromArgb(
-                        (int)(122 * remaining * remaining),
-                        Mix(GetPlasmaColor(sample.Time, remaining), Color.White, 0.48));
-                    graphics.FillEllipse(brush, x - size / 2, y - size / 2, size, size);
-                }
+                double progress = (now - particle.Time) / LifetimeSeconds;
+                if (progress >= 1.0) continue;
+                Rectangle bounds = particle.Bounds;
+                bounds.Offset(-frame.X, -frame.Y);
+                matrix.Matrix00 = particle.Color.R / 255f;
+                matrix.Matrix11 = particle.Color.G / 255f;
+                matrix.Matrix22 = particle.Color.B / 255f;
+                matrix.Matrix33 = (float)(1.0 - Math.Max(0, progress));
+                tint.SetColorMatrix(matrix);
+                graphics.DrawImage(glow, bounds, 0, 0, ParticleSize, ParticleSize, GraphicsUnit.Pixel, tint);
             }
         }
 
-        private static Color GetPlasmaColor(double time, double remaining)
+        private static Bitmap CreateGlow()
         {
-            double phase = time * 0.72 + remaining * 0.43;
-            double palettePosition = (phase - Math.Floor(phase)) * PlasmaColors.Length;
-            int index = (int)palettePosition;
-            return Mix(
-                PlasmaColors[index],
-                PlasmaColors[(index + 1) % PlasmaColors.Length],
-                palettePosition - index);
+            var sprite = new Bitmap(ParticleSize, ParticleSize, PixelFormat.Format32bppArgb);
+            double radius = ParticleSize / 2.0;
+            for (int y = 0; y < ParticleSize; y++)
+            for (int x = 0; x < ParticleSize; x++)
+            {
+                double dx = (x + 0.5 - radius) / radius;
+                double dy = (y + 0.5 - radius) / radius;
+                double distance = Math.Sqrt(dx * dx + dy * dy);
+                double edge = Math.Max(0, 1.0 - distance);
+                int alpha = (int)(164 * edge * edge);
+                sprite.SetPixel(x, y, Color.FromArgb(alpha, Color.White));
+            }
+            return sprite;
         }
 
-        private static Color Mix(Color start, Color end, double amount)
+        private static Color GetRainbowColor(double time)
         {
+            double phase = (time / CycleSeconds) % 1.0;
+            double position = phase * Rainbow.Length;
+            int index = (int)position;
+            Color first = Rainbow[index];
+            Color second = Rainbow[(index + 1) % Rainbow.Length];
+            double amount = position - index;
             return Color.FromArgb(
-                (int)(start.R + (end.R - start.R) * amount),
-                (int)(start.G + (end.G - start.G) * amount),
-                (int)(start.B + (end.B - start.B) * amount));
+                (int)(first.R + (second.R - first.R) * amount),
+                (int)(first.G + (second.G - first.G) * amount),
+                (int)(first.B + (second.B - first.B) * amount));
         }
 
-        private static double DistanceSquared(Point first, Point second)
+        public void Dispose()
         {
-            double dx = first.X - (double)second.X;
-            double dy = first.Y - (double)second.Y;
-            return dx * dx + dy * dy;
+            tint.Dispose();
+            glow.Dispose();
         }
 
-        private struct Sample
+        private struct Particle
         {
-            internal readonly Point Position;
+            internal readonly Rectangle Bounds;
             internal readonly double Time;
-            internal readonly int Sequence;
+            internal readonly Color Color;
 
-            internal Sample(Point position, double time, int sequence)
+            internal Particle(Point center, double time, Color color)
             {
-                Position = position;
+                Bounds = new Rectangle(center.X - ParticleSize / 2, center.Y - ParticleSize / 2,
+                    ParticleSize, ParticleSize);
                 Time = time;
-                Sequence = sequence;
+                Color = color;
             }
         }
     }

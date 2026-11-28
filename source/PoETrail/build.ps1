@@ -9,7 +9,7 @@ $buildDir = Join-Path $PSScriptRoot 'out'
 $application = 'PoEPlasmaTrail.exe'
 $exe = Join-Path $buildDir $application
 $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$legacyCursor = Join-Path $PSScriptRoot '../../bin/Cursors/Default/0.cur'
+$legacyCursor = Join-Path $PSScriptRoot '../../bin/Cursors/Default/7.cur'
 $sources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File |
     Select-Object -ExpandProperty FullName)
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {

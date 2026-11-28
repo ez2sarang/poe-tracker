@@ -9,7 +9,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PoE 플라즈마 잔상")]
-[assembly: AssemblyVersion("0.11.3.1")]
+[assembly: AssemblyVersion("0.11.3.2")]
 
 namespace YoloMouse.PoETrail
 {
@@ -35,47 +35,48 @@ namespace YoloMouse.PoETrail
             }
         }
 
-        internal static Icon MakeTrayIcon()
-        {
-            using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("LegacyCursor"))
-            using (var cursor = new Cursor(stream))
-            using (var image = new Bitmap(32, 32))
-            {
-                using (Graphics graphics = Graphics.FromImage(image))
-                    cursor.DrawStretched(graphics, new Rectangle(1, 1, 30, 30));
-
-                IntPtr handle = image.GetHicon();
-                try { return (Icon)Icon.FromHandle(handle).Clone(); }
-                finally { Win32.DestroyIcon(handle); }
-            }
-        }
-
         private static int SmokeTest(string reportPath)
         {
+            TrailRenderer renderer = null;
             try
             {
-                var clip = new Rectangle(-200, -100, 300, 120);
-                var renderer = new TrailRenderer();
+                var clip = new Rectangle(-200, -100, 300, 220);
+                renderer = new TrailRenderer();
                 Rectangle frame = renderer.Update(new Point(-150, -50), clip, 0);
                 if (!frame.IsEmpty) throw new InvalidOperationException("First point should be hidden.");
-                for (int i = 1; i <= 9; i++)
+                frame = renderer.Update(new Point(-138, -48), clip, 0.020);
+                if (!frame.Contains(new Point(-87, 3)) || frame.Contains(new Point(-138, -48)))
+                    throw new InvalidOperationException("Expected particles 51px right and below the click point.");
+                for (int i = 2; i <= 9; i++)
                     frame = renderer.Update(new Point(-150 + 12 * i, -50 + 2 * i), clip, i * 0.020);
                 if (frame.IsEmpty || !clip.Contains(frame))
                     throw new InvalidOperationException("The visible trail was not clipped to the target.");
 
-                using (var bitmap = new Bitmap(frame.Width, frame.Height, PixelFormat.Format32bppPArgb))
+                var cursor = new Point(-42, -32);
+                using (Bitmap pointer = PurplePointer.Load())
+                using (Icon trayIcon = PurplePointer.MakeTrayIcon(pointer))
                 {
-                    using (Graphics graphics = Graphics.FromImage(bitmap)) renderer.Paint(graphics, frame, 0.18);
-                    bool clearPixel = false, colorPixel = false;
-                    for (int y = 0; y < bitmap.Height; y++)
-                    for (int x = 0; x < bitmap.Width; x++)
+                    Color purple = pointer.GetPixel(28, 24);
+                    if (pointer.Size != new Size(64, 64) ||
+                        purple.A < 240 || purple.B <= purple.R || purple.R <= purple.G ||
+                        pointer.GetPixel(4, 60).A != 0)
+                        throw new InvalidOperationException("Expected the legacy purple cursor and transparent edges.");
+
+                    Rectangle composite = Rectangle.Union(frame, new Rectangle(cursor, pointer.Size));
+                    using (var bitmap = new Bitmap(composite.Width, composite.Height, PixelFormat.Format32bppPArgb))
                     {
-                        Color pixel = bitmap.GetPixel(x, y);
-                        clearPixel |= pixel.A == 0;
-                        colorPixel |= pixel.A > 0 && (pixel.R != pixel.G || pixel.G != pixel.B);
+                        using (Graphics graphics = Graphics.FromImage(bitmap))
+                        {
+                            renderer.Paint(graphics, composite, 0.18);
+                            graphics.DrawImageUnscaled(pointer, cursor.X - composite.X, cursor.Y - composite.Y);
+                        }
+                        Color renderedCursor = bitmap.GetPixel(cursor.X - composite.X + 28, cursor.Y - composite.Y + 24);
+                        Color renderedTrail = bitmap.GetPixel(-69 - composite.X, 6 - composite.Y);
+                        if (bitmap.GetPixel(0, 0).A != 0 || renderedCursor.ToArgb() != purple.ToArgb() ||
+                            renderedTrail.A == 0 || renderedTrail.R == renderedTrail.G)
+                            throw new InvalidOperationException("Expected separate purple pointer, trail and transparent pixels.");
+                        bitmap.Save(Path.ChangeExtension(reportPath, ".png"), ImageFormat.Png);
                     }
-                    if (!clearPixel || !colorPixel) throw new InvalidOperationException("Expected color and alpha.");
-                    bitmap.Save(Path.ChangeExtension(reportPath, ".png"), ImageFormat.Png);
                 }
 
                 var workArea = Screen.PrimaryScreen.WorkingArea;
@@ -95,14 +96,23 @@ namespace YoloMouse.PoETrail
                 }
                 if (!renderer.Update(new Point(-42, -32), clip, 0.65).IsEmpty)
                     throw new InvalidOperationException("The trail did not expire while idle.");
-                using (var trayIcon = MakeTrayIcon()) { }
-                File.WriteAllText(reportPath, "PASS: alpha, negative coordinates, layered compositor, focus, hit test, expiration and icon.\r\n", Encoding.UTF8);
+                var jumpClip = new Rectangle(0, 0, 840, 200);
+                renderer.Reset();
+                renderer.Update(new Point(20, 20), jumpClip, 1);
+                if (renderer.Update(new Point(320, 20), jumpClip, 1.02).IsEmpty ||
+                    !renderer.Update(new Point(621, 20), jumpClip, 1.04).IsEmpty)
+                    throw new InvalidOperationException("Unexpected behavior at the 300px jump boundary.");
+                File.WriteAllText(reportPath, "PASS: layer, focus, hit test, particle offset and fade, original 64px purple cursor.\r\n", Encoding.UTF8);
                 return 0;
             }
             catch (Exception ex)
             {
                 File.WriteAllText(reportPath, ex.ToString(), Encoding.UTF8);
                 return 1;
+            }
+            finally
+            {
+                if (renderer != null) renderer.Dispose();
             }
         }
     }
@@ -113,16 +123,21 @@ namespace YoloMouse.PoETrail
         private readonly TrailRenderer renderer = new TrailRenderer();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 12 };
-        private readonly Icon icon = Program.MakeTrayIcon();
+        private readonly Bitmap pointerImage = PurplePointer.Load();
+        private readonly Icon icon;
         private readonly NotifyIcon tray;
         private IntPtr checkedWindow;
         private IntPtr activeGame;
         private bool insideGame;
         private bool enabled = true;
+        private bool drewTrail;
+        private Point drawnCursor;
+        private Rectangle drawnGame;
 
         internal TrailContext()
         {
-            var toggle = new MenuItem("PoE 잔상 켜기") { Checked = true };
+            icon = PurplePointer.MakeTrayIcon(pointerImage);
+            var toggle = new MenuItem("PoE 커서·잔상 켜기") { Checked = true };
             toggle.Click += (sender, args) =>
             {
                 enabled = !enabled;
@@ -164,9 +179,22 @@ namespace YoloMouse.PoETrail
             try
             {
                 double now = clock.Elapsed.TotalSeconds;
-                Rectangle frame = renderer.Update(new Point(pointer.X, pointer.Y), bounds, now);
-                if (frame.IsEmpty) overlay.Hide();
-                else overlay.Present(frame, graphics => renderer.Paint(graphics, frame, now));
+                var cursor = new Point(pointer.X, pointer.Y);
+                Rectangle trail = renderer.Update(cursor, bounds, now);
+                if (trail.IsEmpty && !drewTrail && overlay.Visible &&
+                    cursor == drawnCursor && bounds == drawnGame)
+                    return;
+
+                var visibleCursor = Rectangle.Intersect(new Rectangle(cursor, pointerImage.Size), bounds);
+                Rectangle frame = trail.IsEmpty ? visibleCursor : Rectangle.Union(trail, visibleCursor);
+                overlay.Present(frame, graphics =>
+                {
+                    if (!trail.IsEmpty) renderer.Paint(graphics, frame, now);
+                    graphics.DrawImageUnscaled(pointerImage, cursor.X - frame.X, cursor.Y - frame.Y);
+                });
+                drewTrail = !trail.IsEmpty;
+                drawnCursor = cursor;
+                drawnGame = bounds;
             }
             catch (System.ComponentModel.Win32Exception error)
             {
@@ -207,6 +235,7 @@ namespace YoloMouse.PoETrail
         private void Clear()
         {
             insideGame = false;
+            drewTrail = false;
             renderer.Reset();
             overlay.Hide();
         }
@@ -220,6 +249,8 @@ namespace YoloMouse.PoETrail
                 tray.ContextMenu.Dispose();
                 tray.Dispose();
                 icon.Dispose();
+                pointerImage.Dispose();
+                renderer.Dispose();
                 overlay.Dispose();
             }
             base.Dispose(disposing);
