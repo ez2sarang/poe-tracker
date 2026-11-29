@@ -1,0 +1,33 @@
+--- a/poe-campaign.py
++++ b/poe-campaign.py
+@@ -56,2 +56,3 @@
+ ATLAS_MAP_AREA = re.compile(r"MapWorlds[A-Z][A-Za-z0-9]*")
++ENDGAME_LABYRINTH_PASSAGE = re.compile(r"EndGame_Labyrinth_[A-Z]{1,2}_[a-z]+(?:_[a-z]+)*(?:_(?:[0-9]+|#))?")
+ COAST = frozenset(("해안 지대", "The Coast"))
+@@ -2919,4 +2920,4 @@
+-    # Numbered labyrinth passages use an uppercase room family. Boss
+-    # arenas and the entrance use different identifiers.
++    # Passage identifiers use an uppercase room family. Boss and entrance
++    # identifiers have a different structure.
+     instance = REGION_LOG["read_area_instances"]().get(key)
+     area = instance[1] if instance and instance[0] == owner_pid else ""
+@@ -2923,4 +2924,6 @@
+     parts = area.split("_")
+-    labyrinth_passage = (len(parts) >= 4 and parts[0] in ("1", "2", "3", "4")
+-                         and parts[1] == "Labyrinth" and parts[2].isalpha() and parts[2].isupper())
++    labyrinth_passage = (
++        len(parts) >= 4 and parts[0] in ("1", "2", "3", "4")
++        and parts[1] == "Labyrinth" and parts[2].isalpha() and parts[2].isupper()
++    ) or ENDGAME_LABYRINTH_PASSAGE.fullmatch(area) is not None
+     field = labyrinth_passage or ATLAS_MAP_AREA.fullmatch(area) is not None or area == "2_7_5_map" or (
+--- a/poe-region-log.py
++++ b/poe-region-log.py
+@@ -28,3 +28,7 @@
+ )
+-GENERATION_DETAILS = re.compile(r'[0-9]{1,4} area "(?P<area>[A-Za-z0-9_-]{1,96})" with seed (?P<seed>[0-9]{1,20})')
++# Endgame Labyrinth variant IDs can end with the literal marker "_#".
++GENERATION_DETAILS = re.compile(
++    r'[0-9]{1,4} area "(?P<area>[A-Za-z0-9_-]{1,96}|EndGame_Labyrinth_[A-Za-z0-9_-]{1,76}_#)"'
++    r' with seed (?P<seed>[0-9]{1,20})'
++)
+ LABEL_PUNCTUATION = " .'’(),-"

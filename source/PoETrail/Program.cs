@@ -7,6 +7,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PoE 커서·물약 도우미")]
@@ -16,16 +17,17 @@ namespace YoloMouse.PoETrail
     internal static class Program
     {
         internal const string ProductName = "PoE 커서·물약 도우미";
+        internal const string StashAtlasUrl = "https://exile.kr/poe1/stash-atlas";
         private const string MutexName = @"Local\YoloMouse.PoETrail";
         private const string ExitEventPrefix = @"Local\YoloMouse.PoETrail.Exit.";
 
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length == 4 && args[0] == "--watch-cursor") return CursorVisibility.Watch(args);
             if (args.Length == 2 && args[0] == "--prepare-install") return PrepareInstall(args[1]);
             try { Win32.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
             catch (EntryPointNotFoundException) { Win32.SetProcessDPIAware(); }
+            if (args.Length == 4 && args[0] == "--watch-cursor") return CursorVisibility.Watch(args);
             Application.EnableVisualStyles();
 
             if (args.Length == 2 && args[0] == "--self-test") return SmokeTest(args[1]);
@@ -93,6 +95,7 @@ namespace YoloMouse.PoETrail
             TrailRenderer renderer = null;
             try
             {
+                CheckCursorScopes();
                 var clip = new Rectangle(-200, -100, 300, 220);
                 renderer = new TrailRenderer();
                 Rectangle frame = renderer.Update(new Point(-150, -50), clip, 0);
@@ -155,6 +158,10 @@ namespace YoloMouse.PoETrail
                         throw new InvalidOperationException("Showing the overlay changed focus.");
                     if (Win32.WindowFromPoint(point) != underlying)
                         throw new InvalidOperationException("The overlay intercepted pointer targeting.");
+                    if (visibility.Hide(new CursorTarget
+                        { Foreground = overlay.Handle, Window = overlay.Handle, Scope = CursorScope.Game, Bounds = bounds })
+                        || visibility.Hidden)
+                        throw new InvalidOperationException("A background overlay hid the system cursor.");
                     var moved = new Point(bounds.Left + 7, bounds.Top + 11);
                     overlay.MoveTo(moved);
                     Win32.Rect actual;
@@ -170,6 +177,10 @@ namespace YoloMouse.PoETrail
                         trailOverlay.MoveTo(moved);
                         if (Win32.GetWindow(overlay.Handle, nextWindow) != trailOverlay.Handle)
                             throw new InvalidOperationException("Movement changed the layer order.");
+                        trailOverlay.Present(bounds, g => g.FillEllipse(Brushes.Blue, 5, 5, 22, 22), keepOrder: true);
+                        if (LayeredOverlay.IsAbove(overlay.Handle, trailOverlay.Handle) ||
+                            !overlay.EnsureAbove(trailOverlay.Handle) || Win32.GetForegroundWindow() != foreground)
+                            throw new InvalidOperationException("The Windows cursor overlay did not recover its layer order.");
                     }
                     overlay.Hide();
                     if (overlay.Visible) throw new InvalidOperationException("The overlay stayed open.");
@@ -183,7 +194,7 @@ namespace YoloMouse.PoETrail
                     !renderer.Update(new Point(621, 20), jumpClip, 1.04).IsEmpty)
                     throw new InvalidOperationException("Unexpected behavior at the 300px jump boundary.");
                 double interval = PointerFollower.MeasureTimer();
-                string summary = "PASS: motion and layer order, focus, hit test, cursor variants, particle fade and recovery.\r\n";
+                string summary = "PASS: scope combinations and legacy settings, motion and layer order, focus, hit test, cursor variants, particle fade and recovery.\r\n";
                 summary += interval == 0 ? "Pointer timer: fallback.\r\n" :
                     String.Format(System.Globalization.CultureInfo.InvariantCulture,
                         "Pointer timer: {0:F2} ms average.\r\n", interval);
@@ -198,6 +209,38 @@ namespace YoloMouse.PoETrail
             finally
             {
                 if (renderer != null) renderer.Dispose();
+            }
+        }
+
+        private static void CheckCursorScopes()
+        {
+            var serializer = new System.Xml.Serialization.XmlSerializer(typeof(Settings));
+            Settings options;
+            using (var legacy = new StringReader("<Settings><CursorSize>48</CursorSize></Settings>"))
+                options = (Settings)serializer.Deserialize(legacy);
+            if (options.CursorSize != 48 || !options.UseInGame || options.UseInWindows)
+                throw new InvalidOperationException("Older settings did not retain the game-only default.");
+
+            for (int flags = 0; flags < 4; flags++)
+            {
+                options.UseInGame = (flags & 1) != 0;
+                options.UseInWindows = (flags & 2) != 0;
+                if (CursorSelector.Select(options, true, true) !=
+                    (options.UseInGame ? CursorScope.Game : CursorScope.None) ||
+                    CursorSelector.Select(options, false, false) !=
+                    (options.UseInWindows ? CursorScope.Windows : CursorScope.None) ||
+                    CursorSelector.Select(options, true, false) != CursorScope.None)
+                    throw new InvalidOperationException("The game and Windows scopes are not independent.");
+                using (var serialized = new StringWriter())
+                {
+                    serializer.Serialize(serialized, options);
+                    using (var saved = new StringReader(serialized.ToString()))
+                    {
+                        var reloaded = (Settings)serializer.Deserialize(saved);
+                        if (reloaded.UseInGame != options.UseInGame || reloaded.UseInWindows != options.UseInWindows)
+                            throw new InvalidOperationException("A scope checkbox did not survive settings serialization.");
+                    }
+                }
             }
         }
     }
@@ -216,11 +259,12 @@ namespace YoloMouse.PoETrail
         private readonly PointerFollower pointerFollower;
         private readonly Icon icon;
         private readonly NotifyIcon tray;
-        private IntPtr checkedWindow;
-        private IntPtr activeGame;
-        private bool insideGame;
+        private readonly CursorSelector targetSelector = new CursorSelector();
+        private CursorScope trailScope;
+        private IntPtr trailGame;
         private bool enabled = true;
         private bool restartFlasks;
+        private CancellationTokenSource stashSyncCancellation;
         private bool disposed;
         private Form settingsDialog;
         private Settings options = Settings.Load();
@@ -232,7 +276,8 @@ namespace YoloMouse.PoETrail
             icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             renderer.Configure(options);
             pointerFollower = new PointerFollower(options);
-            menu = new TrayMenu(ShowSettings, ToggleCursor, ToggleFlasks, ShowFlaskSettings, BeginUpdate, CloseTray);
+            menu = new TrayMenu(ShowSettings, ToggleCursor, ToggleFlasks, ShowFlaskSettings,
+                ShowFlaskShortcut, OpenStashAtlas, SyncStash, BeginUpdate, CloseTray);
             menu.Opening += (sender, args) => RefreshTrayMenu();
             tray = new NotifyIcon { Icon = icon, Text = Program.ProductName, ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += (sender, args) => ShowSettings();
@@ -299,6 +344,63 @@ namespace YoloMouse.PoETrail
             RefreshTrayMenu();
         }
 
+        private void OpenStashAtlas()
+        {
+            try
+            {
+                using (Process.Start(new ProcessStartInfo(Program.StashAtlasUrl) { UseShellExecute = true })) { }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                tray.ShowBalloonTip(4000, "보관함 읽기", "기본 브라우저를 열 수 없습니다.", ToolTipIcon.Warning);
+            }
+        }
+
+        private async void SyncStash()
+        {
+            if (stashSyncCancellation != null)
+            {
+                stashSyncCancellation.Cancel();
+                menu.SetStashSyncStatus("보관함 동기화를 취소하는 중입니다.");
+                return;
+            }
+            var cancellation = new CancellationTokenSource();
+            stashSyncCancellation = cancellation;
+            menu.SetStashSyncing(true);
+            try
+            {
+                string report = StashSync.SelectReportDirectory();
+                if (report == null) return;
+                var progress = new Progress<string>(status =>
+                {
+                    if (!disposed && stashSyncCancellation == cancellation && !cancellation.IsCancellationRequested)
+                        menu.SetStashSyncStatus(status);
+                });
+                string result = await Task.Run(() => StashSync.Synchronize(report, cancellation.Token, progress));
+                if (!disposed) tray.ShowBalloonTip(4500, "보관함 동기화", result, ToolTipIcon.Info);
+            }
+            catch (OperationCanceledException) { }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                ShowStashError("보관함 동기화를 위해 Node.js 22 이상을 실행할 수 있는지 확인해 주세요.");
+            }
+            catch (IOException error) { ShowStashError(error.Message); }
+            catch (UnauthorizedAccessException error) { ShowStashError(error.Message); }
+            catch (InvalidOperationException error) { ShowStashError(error.Message); }
+            catch (ArgumentException error) { ShowStashError(error.Message); }
+            finally
+            {
+                stashSyncCancellation = null;
+                cancellation.Dispose();
+                if (!disposed) menu.SetStashSyncing(false);
+            }
+        }
+
+        private void ShowStashError(string message)
+        {
+            if (!disposed) tray.ShowBalloonTip(4500, "보관함 동기화", message, ToolTipIcon.Warning);
+        }
+
         private void RunFlaskAction(Action action)
         {
             try { action(); }
@@ -316,33 +418,44 @@ namespace YoloMouse.PoETrail
         {
             if (settingsDialog != null) return;
             using (var form = new FlaskSettingsForm(flaskOptions))
+                ApplyFlaskSettings(form, () => form.Options);
+        }
+
+        private void ShowFlaskShortcut()
+        {
+            if (settingsDialog != null) return;
+            using (var form = new FlaskShortcutForm(flaskOptions))
+                ApplyFlaskSettings(form, () => form.Options);
+        }
+
+        private void ApplyFlaskSettings(Form form, Func<FlaskOptions> readOptions)
+        {
+            settingsDialog = form;
+            try
             {
-                settingsDialog = form;
-                try
+                if (form.ShowDialog() != DialogResult.OK) return;
+                RunFlaskAction(() =>
                 {
-                    if (form.ShowDialog() != DialogResult.OK) return;
-                    RunFlaskAction(() =>
+                    var next = readOptions();
+                    next.Save();
+                    bool changed = next.Shortcut != flaskOptions.Shortcut || next.ShortcutKey != flaskOptions.ShortcutKey
+                        || next.ShortcutModifiers != flaskOptions.ShortcutModifiers || next.SkipSlotsMask != flaskOptions.SkipSlotsMask;
+                    flaskOptions = next;
+                    if (changed && flasks.OwnedRunning && flasks.CanToggle)
                     {
-                        var next = form.Options;
-                        next.Save();
-                        bool changed = next.Shortcut != flaskOptions.Shortcut ||
-                            next.SkipSlotsMask != flaskOptions.SkipSlotsMask;
-                        flaskOptions = next;
-                        if (changed && flasks.OwnedRunning && flasks.CanToggle)
-                        {
-                            flasks.RequestStop();
-                            restartFlasks = true;
-                        }
-                    });
-                    RefreshTrayMenu();
-                }
-                finally { settingsDialog = null; }
+                        flasks.RequestStop();
+                        restartFlasks = true;
+                    }
+                });
+                RefreshTrayMenu();
             }
+            finally { settingsDialog = null; }
         }
 
         private void CloseTray()
         {
             serviceTimer.Stop();
+            if (stashSyncCancellation != null) stashSyncCancellation.Cancel();
             if (settingsDialog != null) settingsDialog.Close();
             ExitThread();
         }
@@ -387,31 +500,25 @@ namespace YoloMouse.PoETrail
         private void Tick(object sender, EventArgs args)
         {
             if (!enabled || !options.TrailEnabled) return;
-            IntPtr foreground = Win32.GetForegroundWindow();
-            if (foreground != checkedWindow)
+            CursorTarget target;
+            if (!targetSelector.TryGet(options, out target))
             {
-                checkedWindow = foreground;
-                activeGame = IsPoeWindow(foreground) ? foreground : IntPtr.Zero;
-                Clear();
-            }
-
-            Rectangle bounds;
-            Win32.Point pointer;
-            if (activeGame == IntPtr.Zero || !GetBounds(activeGame, out bounds) ||
-                !Win32.GetCursorPos(out pointer) || !bounds.Contains(pointer.X, pointer.Y))
-            {
-                if (insideGame) Clear();
+                if (trailScope != CursorScope.None) Clear();
                 return;
             }
-            insideGame = true;
+
+            if (trailScope != target.Scope || (target.Scope == CursorScope.Game && trailGame != target.Foreground))
+                Clear();
+            trailScope = target.Scope;
+            if (trailScope == CursorScope.Game) trailGame = target.Foreground;
 
             try
             {
                 double now = clock.Elapsed.TotalSeconds;
-                var cursor = new Point(pointer.X, pointer.Y);
-                Rectangle trail = renderer.Update(cursor, bounds, now);
+                Rectangle trail = renderer.Update(target.Position, target.Bounds, now);
                 if (trail.IsEmpty) overlay.Hide();
-                else overlay.Present(trail, graphics => renderer.Paint(graphics, trail, now), pointerFollower.WindowHandle);
+                else overlay.Present(trail, graphics => renderer.Paint(graphics, trail, now),
+                    pointerFollower.WindowHandle, keepOrder: target.Scope == CursorScope.Windows);
             }
             catch (System.ComponentModel.Win32Exception error)
             {
@@ -436,6 +543,8 @@ namespace YoloMouse.PoETrail
                         !process.ProcessName.StartsWith("PathOfExile2", StringComparison.OrdinalIgnoreCase);
             }
             catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
         }
 
         internal static bool GetBounds(IntPtr window, out Rectangle bounds)
@@ -451,7 +560,8 @@ namespace YoloMouse.PoETrail
 
         private void Clear()
         {
-            insideGame = false;
+            trailScope = CursorScope.None;
+            trailGame = IntPtr.Zero;
             renderer.Reset();
             overlay.Hide();
         }

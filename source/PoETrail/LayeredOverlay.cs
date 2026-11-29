@@ -11,6 +11,7 @@ namespace YoloMouse.PoETrail
     internal sealed class LayeredOverlay : NativeWindow, IDisposable
     {
         private static readonly IntPtr Topmost = new IntPtr(-1);
+        private const uint PreviousWindow = 3;
         private IntPtr surfaceDc;
         private IntPtr surfaceHandle;
         private IntPtr previousBitmap;
@@ -37,7 +38,7 @@ namespace YoloMouse.PoETrail
 
         internal bool Visible { get { return visible; } }
 
-        internal void Present(Rectangle bounds, Action<Graphics> paint, IntPtr behind = default(IntPtr))
+        internal void Present(Rectangle bounds, Action<Graphics> paint, IntPtr behind = default(IntPtr), bool keepOrder = false)
         {
             EnsureSurface(bounds.Size);
             using (Graphics graphics = Graphics.FromImage(surface))
@@ -57,16 +58,42 @@ namespace YoloMouse.PoETrail
                 surfaceDc, ref origin, 0, ref blend, 2))
                 throw new Win32Exception();
 
-            if (!visible)
+            if (!visible || keepOrder)
             {
-                // Keep the game focused when showing the non-interactive overlay.
-                const uint show = 0x0010 | 0x0040 | 0x0001 | 0x0002;
                 IntPtr anchor = behind != IntPtr.Zero && Win32.IsWindowVisible(behind) ? behind : Topmost;
-                if (!Win32.SetWindowPos(Handle, anchor, 0, 0, 0, 0, show) &&
-                    (anchor == Topmost || !Win32.SetWindowPos(Handle, Topmost, 0, 0, 0, 0, show)))
-                    throw new Win32Exception();
+                IntPtr previous = anchor == Topmost ? IntPtr.Zero : anchor;
+                if (!visible || Win32.GetWindow(Handle, PreviousWindow) != previous)
+                {
+                    // Show without taking focus from the underlying application.
+                    const uint show = 0x0010 | 0x0040 | 0x0001 | 0x0002;
+                    if (!Win32.SetWindowPos(Handle, anchor, 0, 0, 0, 0, show) &&
+                        (anchor == Topmost || !Win32.SetWindowPos(Handle, Topmost, 0, 0, 0, 0, show)))
+                        throw new Win32Exception();
+                }
                 visible = true;
             }
+        }
+
+        internal static bool IsAbove(IntPtr window, IntPtr target)
+        {
+            if (target == IntPtr.Zero || window == target || !Win32.IsWindowVisible(window)) return false;
+            IntPtr previous = Win32.GetWindow(window, PreviousWindow);
+            // Walk only the windows above the overlay. Do not let an unrelated topmost
+            // window on another monitor prevent us from covering the pointer's target.
+            for (int check = 0; previous != IntPtr.Zero && check < 256; check++)
+            {
+                if (previous == target) return false;
+                previous = Win32.GetWindow(previous, PreviousWindow);
+            }
+            return previous == IntPtr.Zero;
+        }
+
+        internal bool EnsureAbove(IntPtr target)
+        {
+            if (IsAbove(Handle, target)) return true;
+            const uint noActivateMoveOrSize = 0x0010 | 0x0002 | 0x0001;
+            return Win32.SetWindowPos(Handle, Topmost, 0, 0, 0, 0, noActivateMoveOrSize) &&
+                IsAbove(Handle, target);
         }
 
         internal void Hide()
@@ -162,6 +189,9 @@ namespace YoloMouse.PoETrail
         [StructLayout(LayoutKind.Sequential)]
         internal struct Rect { internal int Left, Top, Right, Bottom; }
 
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct MonitorInfo { internal uint Size; internal Rect Monitor, Work; internal uint Flags; }
+
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
         internal struct Blend { internal byte Operation, Flags, ConstantAlpha, AlphaFormat; }
 
@@ -195,6 +225,10 @@ namespace YoloMouse.PoETrail
         [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr window, out Rect rect);
         [DllImport("user32.dll")] internal static extern bool ClientToScreen(IntPtr window, ref Point point);
         [DllImport("user32.dll")] internal static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")] internal static extern IntPtr GetAncestor(IntPtr window, uint flags);
+        [DllImport("user32.dll")] internal static extern IntPtr MonitorFromPoint(Point point, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        internal static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         internal static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int capacity);

@@ -20,6 +20,8 @@ namespace YoloMouse.PoETrail
     {
         public bool AutoStart = false;
         public bool Shortcut = true;
+        public int ShortcutKey = (int)Keys.MButton;
+        public int ShortcutModifiers = (int)Keys.Control;
         public int SkipSlotsMask = 0;
 
         internal static string CampaignFolder
@@ -49,6 +51,9 @@ namespace YoloMouse.PoETrail
                 {
                     var result = (FlaskOptions)new XmlSerializer(typeof(FlaskOptions)).Deserialize(reader);
                     result.SkipSlotsMask &= 31;
+                    if (!IsShortcutKey((Keys)result.ShortcutKey))
+                        result.ShortcutKey = (int)Keys.MButton;
+                    result.ShortcutModifiers &= (int)(Keys.Control | Keys.Shift | Keys.Alt);
                     return result;
                 }
             }
@@ -82,6 +87,18 @@ namespace YoloMouse.PoETrail
             for (int i = 0; i < 5; i++)
                 if ((SkipSlotsMask & (1 << i)) != 0) slots.Add((i + 1).ToString(CultureInfo.InvariantCulture));
             return String.Join(",", slots.ToArray());
+        }
+
+        internal FlaskOptions Copy()
+        {
+            return (FlaskOptions)MemberwiseClone();
+        }
+
+        private static bool IsShortcutKey(Keys key)
+        {
+            return key == Keys.MButton || key == Keys.XButton1 || key == Keys.XButton2 || key == Keys.Space
+                || (key >= Keys.A && key <= Keys.Z) || (key >= Keys.D0 && key <= Keys.D9)
+                || (key >= Keys.F1 && key <= Keys.F12);
         }
     }
 
@@ -212,6 +229,8 @@ namespace YoloMouse.PoETrail
                 };
                 info.EnvironmentVariables["POE_FLASK_SKIP_SLOTS"] = options.ExcludedSlots();
                 info.EnvironmentVariables["POE_FLASK_SHORTCUT"] = options.Shortcut ? "1" : "0";
+                info.EnvironmentVariables["POE_FLASK_HOTKEY"] = options.ShortcutModifiers.ToString(CultureInfo.InvariantCulture)
+                    + ":" + options.ShortcutKey.ToString(CultureInfo.InvariantCulture);
                 session.Process.StartInfo = info;
                 if (!session.Process.Start()) throw new InvalidOperationException("물약 프로그램을 시작하지 못했습니다.");
                 run = session;

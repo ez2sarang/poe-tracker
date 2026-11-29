@@ -15,8 +15,10 @@ namespace YoloMouse.PoETrail
         private static readonly string[] ThemeLabels = { "무지개", "사이버펑크", "비전", "블룸" };
         private readonly CursorChoice[] shapeChoices = new CursorChoice[Shapes.Length];
         private readonly CursorChoice[] colorChoices = new CursorChoice[Colors.Length];
+        private readonly CheckBox useInGame = Toggle("게임에서 사용");
+        private readonly CheckBox useInWindows = Toggle("Windows에서 사용");
         private readonly CheckBox pointerEnabled = Toggle("커스텀 커서 표시");
-        private readonly CheckBox suppressNative = Toggle("게임 기본 커서 숨기기");
+        private readonly CheckBox suppressNative = Toggle("기본 포인터 숨기기");
         private readonly CheckBox trailEnabled = Toggle("플라즈마 잔상 표시");
         private readonly NumericUpDown cursorSize = Number(16, 128, 8);
         private readonly NumericUpDown trailSize = Number(16, 128, 1);
@@ -56,12 +58,20 @@ namespace YoloMouse.PoETrail
 
         private Control BuildEditor()
         {
-            var area = Stack(2);
+            var area = Stack(3);
             area.AutoSize = false;
             area.Dock = DockStyle.Fill;
             area.Margin = new Padding(0, 0, 17, 0);
             area.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            area.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             area.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var scopes = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 10) };
+            useInGame.Margin = new Padding(0, 4, 16, 4);
+            useInWindows.Margin = new Padding(0, 4, 0, 4);
+            scopes.Controls.AddRange(new Control[] { useInGame, useInWindows });
+            tips.SetToolTip(useInGame, "활성화된 PoE 1 창에서 커서와 잔상을 사용합니다.");
+            tips.SetToolTip(useInWindows, "바탕화면과 일반 앱에서 별도 등록 없이 커서와 잔상을 사용합니다.");
+            Add(area, scopes, 0);
             var navigation = new FlowLayoutPanel
             {
                 AutoSize = true, WrapContents = false, Dock = DockStyle.Top,
@@ -70,14 +80,14 @@ namespace YoloMouse.PoETrail
             var cursorTab = new CursorChoice("커서 모양", true) { Size = new Size(112, 36) };
             var trailTab = new CursorChoice("플라즈마 잔상", true) { Size = new Size(118, 36) };
             navigation.Controls.AddRange(new Control[] { cursorTab, trailTab });
-            Add(area, navigation, 0);
+            Add(area, navigation, 1);
 
             var editor = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, AutoScroll = true, BackColor = PanelColor };
             Control cursorPage = BuildCursorPage();
             Control trailPage = BuildTrailPage();
             editor.Controls.Add(trailPage);
             editor.Controls.Add(cursorPage);
-            Add(area, editor, 1);
+            Add(area, editor, 2);
             cursorTab.CheckedChanged += (sender, args) =>
             {
                 cursorPage.Visible = cursorTab.Checked;
@@ -98,7 +108,7 @@ namespace YoloMouse.PoETrail
             Add(content, Gallery(colorChoices, Colors, 5, 34, false), 4);
             Add(content, SliderField("커서 크기 (px)", cursorSize, 8), 5);
             Add(content, suppressNative, 6);
-            tips.SetToolTip(suppressNative, "PoE가 활성화되고 커스텀 커서가 정상 표시될 때 적용합니다.");
+            tips.SetToolTip(suppressNative, "선택한 범위에서 커스텀 커서가 정상 표시될 때 적용합니다.");
             return content;
         }
 
@@ -233,6 +243,8 @@ namespace YoloMouse.PoETrail
             shapeChoices[shape].Checked = true;
             colorChoices[color].Checked = true;
             cursorSize.Value = draft.CursorSize;
+            useInGame.Checked = draft.UseInGame;
+            useInWindows.Checked = draft.UseInWindows;
             pointerEnabled.Checked = draft.PointerEnabled;
             suppressNative.Checked = draft.SuppressNativeCursor;
             trailEnabled.Checked = draft.TrailEnabled;
@@ -251,6 +263,8 @@ namespace YoloMouse.PoETrail
             var draft = Options.Copy();
             draft.CursorAsset = shape * Colors.Length + color;
             draft.CursorSize = (int)cursorSize.Value;
+            draft.UseInGame = useInGame.Checked;
+            draft.UseInWindows = useInWindows.Checked;
             draft.PointerEnabled = pointerEnabled.Checked;
             draft.SuppressNativeCursor = suppressNative.Checked;
             draft.TrailEnabled = trailEnabled.Checked;
@@ -285,7 +299,7 @@ namespace YoloMouse.PoETrail
             trailTheme.Enabled = trailSize.Enabled = lifeMillis.Enabled = cycle.Enabled = offset.Enabled = draft.TrailEnabled;
             previewValue.Text = draft.PointerEnabled
                 ? String.Format("{0}  /  {1}  /  {2}px", Shapes[shape], Colors[color], draft.CursorSize)
-                : "게임 기본 커서";
+                : "기본 포인터";
             preview.Configure(draft);
         }
 

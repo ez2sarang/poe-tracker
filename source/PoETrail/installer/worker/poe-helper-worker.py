@@ -42,7 +42,8 @@ def emit(ok, reason, **details):
 
 def probe():
     versions = verify_runtime()
-    action, _, _ = flask_module()["load_runtime"]()
+    campaign = flask_module()
+    action, _, _ = campaign["load_runtime"]()
     action["Desktop"]()
     timed = runpy.run_path(str(ROOT / "poe-timed-flask.py"))
     timed["TimedFlask"](excluded_slots=())
@@ -52,8 +53,10 @@ def probe():
     life_templates = life["life_templates"](mana["normalized"], mana_templates)
     if not all(mana_templates()) or not all(life_templates):
         raise RuntimeError("Life or mana label templates could not be loaded")
+    shortcut = campaign["FLASK_SHORTCUT"]
     emit(True, "worker-probe-ok", python=sys.version.split()[0], numpy=versions["numpy"],
-         pillow=versions["Pillow"], pywin32=versions["pywin32"])
+         pillow=versions["Pillow"], pywin32=versions["pywin32"], shortcut=shortcut["SHORTCUT_NAME"],
+         shortcutTrigger=shortcut["TRIGGER_NAME"])
     return 0
 
 

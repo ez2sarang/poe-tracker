@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -12,16 +11,23 @@ namespace YoloMouse.PoETrail
     {
         private readonly EventWaitHandle hidden;
         private readonly EventWaitHandle ready;
+        private readonly EventWaitHandle windowsScope;
         private readonly Mutex gate;
         private readonly Process watcher;
+        private readonly IntPtr overlayWindow;
         private readonly bool initialized;
+        private IntPtr suppressedForeground;
+        private bool suppressionArmed;
+        private long recheckAt;
         private bool enabled;
 
         internal CursorVisibility(IntPtr ownerWindow)
         {
+            overlayWindow = ownerWindow;
             string key = @"Local\PoEPlasmaTrail.Cursor." + Guid.NewGuid().ToString("N");
             hidden = new EventWaitHandle(false, EventResetMode.ManualReset, key + ".hidden");
             ready = new EventWaitHandle(false, EventResetMode.ManualReset, key + ".ready");
+            windowsScope = new EventWaitHandle(false, EventResetMode.ManualReset, key + ".windows");
             gate = new Mutex(false, key + ".gate");
             initialized = MagInitialize();
             if (!initialized) return;
@@ -49,27 +55,45 @@ namespace YoloMouse.PoETrail
         internal bool Available { get { return enabled && !watcher.HasExited; } }
         internal bool Hidden { get { return hidden.WaitOne(0); } }
 
-        internal bool Hide(IntPtr game)
+        internal bool Hide(CursorTarget target)
         {
-            if (!Available) return false;
-            if (Hidden) return true;
+            IntPtr foreground = target.Foreground;
+            CursorScope scope = target.Scope;
+            bool windows = scope == CursorScope.Windows;
+            if (!Available || scope == CursorScope.None ||
+                (!windows && (foreground == IntPtr.Zero || Win32.GetForegroundWindow() != foreground)) ||
+                !CursorSelector.StillWithin(target)) return false;
+            if (Hidden && windowsScope.WaitOne(0) == windows &&
+                (windows || suppressedForeground == foreground))
+                return true;
             if (!Enter(gate)) return false;
             try
             {
-                if (Win32.GetForegroundWindow() != game) return false;
+                if (!CursorSelector.CoversCursor(foreground, scope, overlayWindow)) return false;
                 // Arm recovery before invoking the system-wide operation.
+                suppressionArmed = true;
+                suppressedForeground = foreground;
+                if (windows) windowsScope.Set();
+                else windowsScope.Reset();
+                recheckAt = 0;
                 hidden.Set();
-                if (MagShowSystemCursor(false)) return true;
-                hidden.Reset();
-                enabled = false;
-                return false;
+                enabled = MagShowSystemCursor(false);
+                return enabled && (windows || Win32.GetForegroundWindow() == foreground);
             }
             finally { gate.ReleaseMutex(); }
         }
 
-        internal void Restore()
+        internal void Restore(bool finishing = false)
         {
-            Restore(gate, hidden);
+            if (suppressionArmed)
+            {
+                suppressionArmed = false;
+                // Reapply once after Windows finishes moving cursor ownership to the destination window.
+                recheckAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 64 / 1000;
+            }
+            if (!Restore(gate, hidden) || recheckAt == 0) return;
+            if ((finishing || Stopwatch.GetTimestamp() >= recheckAt) && Restore(gate, hidden, reapply: true))
+                recheckAt = 0;
         }
 
         internal static int Watch(string[] args)
@@ -85,6 +109,7 @@ namespace YoloMouse.PoETrail
                 using (Process parent = Process.GetProcessById(pid))
                 using (EventWaitHandle hidden = EventWaitHandle.OpenExisting(args[3] + ".hidden"))
                 using (EventWaitHandle ready = EventWaitHandle.OpenExisting(args[3] + ".ready"))
+                using (EventWaitHandle windowsScope = EventWaitHandle.OpenExisting(args[3] + ".windows"))
                 using (Mutex gate = Mutex.OpenExisting(args[3] + ".gate"))
                 {
                     IntPtr window = new IntPtr(windowId);
@@ -98,14 +123,18 @@ namespace YoloMouse.PoETrail
                         while (!parent.WaitForExit(150))
                         {
                             if (!hidden.WaitOne(0)) continue;
-                            if (!GameFocused() || !IsWindowVisible(window) || !OwnerResponsive(window))
+                            if (!OverlayCoversPointer(window, windowsScope))
+                                Restore(gate, hidden, true, ownerWindow: window, windowsScope: windowsScope);
+                            else if (!OwnerResponsive(window))
                                 Restore(gate, hidden, true);
                         }
                     }
                     finally
                     {
-                        for (int attempt = 0; attempt < 5 && !Restore(gate, hidden, true); attempt++)
-                            Thread.Sleep(100);
+                        // A transition to the lock screen can temporarily reject a restore.
+                        // Keep the recovery process alive until the cursor is available again.
+                        while (hidden.WaitOne(0) && !Restore(gate, hidden, true))
+                            Thread.Sleep(250);
                         MagUninitialize();
                     }
                     if (hidden.WaitOne(0)) return 1;
@@ -116,11 +145,11 @@ namespace YoloMouse.PoETrail
             return 0;
         }
 
-        private static bool GameFocused()
+        private static bool OverlayCoversPointer(IntPtr window, EventWaitHandle windowsScope)
         {
-            var name = new StringBuilder(32);
-            Win32.GetClassName(Win32.GetForegroundWindow(), name, name.Capacity);
-            return name.ToString() == "POEWindowClass";
+            bool windows = windowsScope.WaitOne(0);
+            return Win32.IsWindowVisible(window) &&
+                CursorSelector.CoversCursor(Win32.GetForegroundWindow(), windows ? CursorScope.Windows : CursorScope.Game, window);
         }
 
         private static bool OwnerResponsive(IntPtr window)
@@ -136,14 +165,17 @@ namespace YoloMouse.PoETrail
             catch (AbandonedMutexException) { return true; }
         }
 
-        private static bool Restore(Mutex gate, EventWaitHandle hidden, bool force = false)
+        private static bool Restore(Mutex gate, EventWaitHandle hidden, bool force = false, bool reapply = false,
+            IntPtr ownerWindow = default(IntPtr), EventWaitHandle windowsScope = null)
         {
-            if (!hidden.WaitOne(0)) return true;
+            if (!reapply && !hidden.WaitOne(0)) return true;
             bool ownsGate = Enter(gate);
             if (!ownsGate && !force) return false;
             try
             {
-                if (!hidden.WaitOne(0)) return true;
+                if (!reapply && !hidden.WaitOne(0)) return true;
+                // Recheck after locking because the pointer can move while the watcher waits.
+                if (ownerWindow != IntPtr.Zero && OverlayCoversPointer(ownerWindow, windowsScope)) return true;
                 if (!MagShowSystemCursor(true)) return false;
                 // A hung owner may still complete its hide after this emergency show.
                 // Keep recovery armed unless we synchronized with that operation.
@@ -155,10 +187,11 @@ namespace YoloMouse.PoETrail
 
         public void Dispose()
         {
-            Restore();
+            Restore(finishing: true);
             if (initialized) MagUninitialize();
             if (watcher != null) watcher.Dispose();
             ready.Dispose();
+            windowsScope.Dispose();
             hidden.Dispose();
             gate.Dispose();
         }
@@ -166,7 +199,6 @@ namespace YoloMouse.PoETrail
         [DllImport("Magnification.dll")] private static extern bool MagInitialize();
         [DllImport("Magnification.dll")] private static extern bool MagUninitialize();
         [DllImport("Magnification.dll")] private static extern bool MagShowSystemCursor(bool show);
-        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam,

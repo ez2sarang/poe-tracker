@@ -56,27 +56,26 @@ namespace YoloMouse.PoETrail
                 Point drawnOffset = Point.Empty;
                 Rectangle presented = Rectangle.Empty;
                 int asset = -1, size = 0;
-                IntPtr checkedWindow = IntPtr.Zero, game = IntPtr.Zero;
+                var selector = new CursorSelector();
+                IntPtr previousForeground = IntPtr.Zero;
+                CursorScope previousScope = CursorScope.None;
                 Interlocked.Exchange(ref pointerWindow, overlay.Handle);
                 try
                 {
                     while (!stop.WaitOne(0))
                     {
                         Settings options = settings;
-                        IntPtr foreground = Win32.GetForegroundWindow();
-                        if (foreground != checkedWindow)
-                        {
-                            checkedWindow = foreground;
-                            game = TrailContext.IsPoeWindow(foreground) ? foreground : IntPtr.Zero;
-                        }
-
-                        Rectangle bounds;
-                        Win32.Point cursor;
-                        if (enabled && options.PointerEnabled &&
+                        CursorTarget target = default(CursorTarget);
+                        bool active = enabled && options.PointerEnabled &&
                             (!options.SuppressNativeCursor || visibility.Available) &&
-                            game != IntPtr.Zero && TrailContext.GetBounds(game, out bounds) &&
-                            Win32.GetCursorPos(out cursor) && bounds.Contains(cursor.X, cursor.Y))
+                            selector.TryGet(options, out target);
+                        if (active)
                         {
+                            if (target.Scope != previousScope ||
+                                (target.Scope == CursorScope.Game && target.Foreground != previousForeground))
+                                visibility.Restore();
+                            previousForeground = target.Foreground;
+                            previousScope = target.Scope;
                             bool changed = asset != options.CursorAsset || size != options.CursorSize;
                             if (changed)
                             {
@@ -87,8 +86,8 @@ namespace YoloMouse.PoETrail
                                 size = options.CursorSize;
                             }
 
-                            var image = new Rectangle(cursor.X - hotspot.X, cursor.Y - hotspot.Y, size, size);
-                            Rectangle clipped = Rectangle.Intersect(image, bounds);
+                            var image = new Rectangle(target.Position.X - hotspot.X, target.Position.Y - hotspot.Y, size, size);
+                            Rectangle clipped = Rectangle.Intersect(image, target.Bounds);
                             var offset = new Point(image.X - clipped.X, image.Y - clipped.Y);
                             if (changed || !overlay.Visible || clipped.Size != presented.Size ||
                                 offset != drawnOffset)
@@ -104,19 +103,25 @@ namespace YoloMouse.PoETrail
                             presented = clipped;
                             drawnOffset = offset;
 
+                            bool coveringDesktop = target.Scope != CursorScope.Windows || overlay.EnsureAbove(target.Window);
                             if (!options.SuppressNativeCursor)
                                 visibility.Restore();
-                            else if (!visibility.Hide(game))
+                            else if (!coveringDesktop || !visibility.Hide(target))
+                            {
+                                visibility.Restore();
                                 overlay.Hide();
+                            }
                         }
                         else
                         {
+                            previousForeground = IntPtr.Zero;
+                            previousScope = CursorScope.None;
                             visibility.Restore();
                             overlay.Hide();
                         }
 
                         Application.DoEvents();
-                        if (game == IntPtr.Zero || !enabled || !options.PointerEnabled) stop.WaitOne(16);
+                        if (!active) stop.WaitOne(16);
                         else if (wake == null) stop.WaitOne(8);
                         else WaitHandle.WaitAny(wake, 30);
                     }

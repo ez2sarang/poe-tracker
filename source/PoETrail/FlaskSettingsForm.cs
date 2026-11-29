@@ -6,14 +6,18 @@ namespace YoloMouse.PoETrail
     internal sealed class FlaskSettingsForm : SettingsWindow
     {
         private readonly CheckBox autoStart = Toggle("트레이를 열 때 자동 물약 시작");
-        private readonly CheckBox shortcut = Toggle("Ctrl + 휠 클릭 단축키 사용");
+        private readonly CheckBox shortcut = Toggle("단축키 사용");
         private readonly CheckBox[] slots = new CheckBox[5];
+        private readonly FlaskOptions original;
 
         internal FlaskOptions Options
         {
             get
             {
-                var result = new FlaskOptions { AutoStart = autoStart.Checked, Shortcut = shortcut.Checked };
+                var result = original.Copy();
+                result.AutoStart = autoStart.Checked;
+                result.Shortcut = shortcut.Checked;
+                result.SkipSlotsMask = 0;
                 for (int index = 0; index < slots.Length; index++)
                     if (slots[index].Checked) result.SkipSlotsMask |= 1 << index;
                 return result;
@@ -23,6 +27,7 @@ namespace YoloMouse.PoETrail
         internal FlaskSettingsForm(FlaskOptions options)
             : base("자동 물약 설정", new Size(790, 355), new Size(730, 355))
         {
+            original = options;
             autoStart.Checked = options.AutoStart;
             shortcut.Checked = options.Shortcut;
             var body = new TableLayoutPanel
@@ -97,7 +102,7 @@ namespace YoloMouse.PoETrail
             Add(card, Heading("마나 물약", 10, new Padding(0, 0, 0, 5)), 1);
             Add(card, LabelFor("남은 마나가 점유를 뺀 최대 마나의\n25% 이하일 때 사용합니다.",
                 MutedColor, new Padding(0, 0, 0, 13)), 2);
-            Add(card, Heading("Ctrl + 휠 클릭", 10, new Padding(0, 0, 0, 5)), 3);
+            Add(card, Heading(FlaskShortcutForm.Describe(original), 10, new Padding(0, 0, 0, 5)), 3);
             Add(card, LabelFor("우클릭 → T 입력 → 2초 후 좌클릭",
                 MutedColor, Padding.Empty), 4);
             return card;

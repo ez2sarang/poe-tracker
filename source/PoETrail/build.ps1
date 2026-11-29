@@ -15,6 +15,9 @@ $legacyCursors = 0..39 | ForEach-Object {
 }
 $sources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File |
     Select-Object -ExpandProperty FullName)
+$stashModules = 'stash-atlas.mjs', 'stash-atlas-browser.mjs', 'stash-atlas-data.mjs' | ForEach-Object {
+    '/resource:{0},{1}' -f (Join-Path $PSScriptRoot $_), $_
+}
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
     throw '.NET Framework 4.x 64비트 C# 컴파일러를 찾을 수 없습니다.'
 }
@@ -38,7 +41,7 @@ $compileFlags = @(
     ('/win32icon:' + (Join-Path $PSScriptRoot 'branding/poe-helper.ico'))
     "/out:$exe"
 )
-& $compiler @compileFlags @legacyCursors @sources $versionSource
+& $compiler @compileFlags @legacyCursors @stashModules @sources $versionSource
 if ($LASTEXITCODE -ne 0) { throw "컴파일 실패 ($LASTEXITCODE)" }
 
 if ($Action -in @('Test','Install')) {

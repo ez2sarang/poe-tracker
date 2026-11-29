@@ -21,11 +21,12 @@ PYTHON_VERSION = (3, 11, 9)
 PYTHON_ARCHIVE = "python-3.11.9-embed-amd64.zip"
 PYTHON_SHA256 = "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"
 ENTRY = Path(__file__).with_name("poe-helper-worker.py")
+HOTKEY = ENTRY.with_name("poe-flask-hotkey.py")
 DEPENDENCIES = runpy.run_path(str(ENTRY))["REQUIRED_VERSIONS"]
 MANIFEST = "poe-worker-build.json"
 SOURCES = (
-    "poe-campaign.py", "poe-region-log.py", "poe-route-memory.py", "poe-combat-stream.py",
-    "poe-field-scan.py", "poe-flask-shortcut.py", "poe-death-replay.py", "poe-action.py",
+    "poe-region-log.py", "poe-route-memory.py", "poe-combat-stream.py",
+    "poe-field-scan.py", "poe-death-replay.py", "poe-action.py",
     "poe-hud-levels.py", "poe-coast-route.py", "poe-play-patterns.py", "poe-hostile-observe.py",
     "poe-mana-labels.py", "poe-life-labels.py", "poe-combat-policy.py", "poe-timed-flask.py",
 )
@@ -179,12 +180,22 @@ def stage(source, destination, cache):
         copy_dependencies(stage_root / "Lib" / "site-packages")
         for name in SOURCES:
             shutil.copyfile(source / name, stage_root / name)
+        shutil.copyfile(source / "poe-flask-shortcut.py", stage_root / "poe-flask-shortcut-core.py")
+        shutil.copyfile(HOTKEY, stage_root / "poe-flask-shortcut.py")
+        # The campaign already loads the shortcut by filename. Use the active
+        # trigger in its ready receipt while supporting the legacy default.
+        (stage_root / "poe-campaign.py").write_text(campaign.replace(
+            '"trigger": "middle-down", "reason": "flask-shortcut-ready"',
+            '"trigger": FLASK_SHORTCUT.get("TRIGGER_NAME", "middle-down"), "reason": "flask-shortcut-ready"',
+        ), encoding="utf-8")
         shutil.copyfile(ENTRY, stage_root / ENTRY.name)
         curate_templates(source / "report" / "evidence", stage_root / "report" / "evidence")
         manifest = {"python": "3.11.9", "architecture": "x64", "dependencies": DEPENDENCIES,
                     "templates": len(FRAME_TEMPLATES) + len(NATIVE_TEMPLATES) + len(ATLAS_SIZES)}
         (stage_root / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         subprocess.run([str(stage_root / "python.exe"), "-B", "-u", "-X", "utf8", str(stage_root / ENTRY.name), "--probe"],
+                       cwd=stage_root, check=True, timeout=30)
+        subprocess.run([str(stage_root / "python.exe"), "-B", "-X", "utf8", str(ENTRY.with_name("test-flask-areas.py"))],
                        cwd=stage_root, check=True, timeout=30)
         previous = Path(temporary) / "previous"
         if destination.exists():

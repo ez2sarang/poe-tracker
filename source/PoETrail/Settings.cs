@@ -16,6 +16,8 @@ namespace YoloMouse.PoETrail
 
         public int CursorAsset = 7;
         public int CursorSize = 64;
+        public bool UseInGame = true;
+        public bool UseInWindows;
         public bool PointerEnabled = true;
         public bool SuppressNativeCursor = true;
         public bool TrailEnabled = true;
