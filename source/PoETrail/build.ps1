@@ -15,7 +15,7 @@ $legacyCursors = 0..39 | ForEach-Object {
 }
 $sources = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File |
     Select-Object -ExpandProperty FullName)
-$stashModules = 'stash-atlas.mjs', 'stash-atlas-browser.mjs', 'stash-atlas-data.mjs' | ForEach-Object {
+$stashModules = 'stash-atlas.mjs', 'stash-atlas-browser.mjs', 'stash-atlas-data.mjs', 'stash-official.mjs', 'stash-official-page.mjs', 'stash-hosted.mjs', 'stash-ego.mjs' | ForEach-Object {
     '/resource:{0},{1}' -f (Join-Path $PSScriptRoot $_), $_
 }
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {

@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace YoloMouse.PoETrail
 {
@@ -17,7 +19,11 @@ namespace YoloMouse.PoETrail
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "PoEPlasmaTrail");
         private static readonly string ReportSetting = Path.Combine(SettingsDirectory, "stash-report-path.txt");
-        private static readonly string[] AtlasModules = { "stash-atlas.mjs", "stash-atlas-browser.mjs", "stash-atlas-data.mjs" };
+        private static readonly string HostedBinding = Path.Combine(SettingsDirectory, "stash-hosted-binding.json");
+        private static readonly string[] BrowserModules = {
+            "stash-atlas.mjs", "stash-atlas-browser.mjs", "stash-atlas-data.mjs", "stash-official.mjs", "stash-official-page.mjs",
+            "stash-hosted.mjs", "stash-ego.mjs"
+        };
 
         internal static string SelectReportDirectory()
         {
@@ -47,14 +53,14 @@ namespace YoloMouse.PoETrail
                 File.Exists(Path.Combine(root, ImportScript));
         }
 
-        internal static string Synchronize(string reportDir, CancellationToken cancellation, IProgress<string> progress)
+        internal static string Synchronize(string reportDir, CancellationToken cancellation, IProgress<string> progress, Func<string, string, bool> reqConfirmation)
         {
             cancellation.ThrowIfCancellationRequested();
             string work = Path.Combine(Path.GetTempPath(), "PoETracker-Stash-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
             try
             {
-                foreach (string name in AtlasModules)
+                foreach (string name in BrowserModules)
                 {
                     using (Stream source = typeof(StashSync).Assembly.GetManifestResourceStream(name))
                     {
@@ -62,13 +68,16 @@ namespace YoloMouse.PoETrail
                         using (var bulk = File.Create(Path.Combine(work, name))) source.CopyTo(bulk);
                     }
                 }
-                return RunAtlas(Path.Combine(work, AtlasModules[0]), reportDir, cancellation, progress);
+                return RunBrowser(Path.Combine(work, BrowserModules[0]), reportDir, cancellation, progress, reqConfirmation);
             }
             finally
             {
                 try
                 {
-                    foreach (string name in AtlasModules) File.Delete(Path.Combine(work, name));
+                    foreach (string name in BrowserModules) File.Delete(Path.Combine(work, name));
+                    File.Delete(Path.Combine(work, "ego-events.jsonl"));
+                    File.Delete(Path.Combine(work, "ego-confirmation.txt"));
+                    File.Delete(Path.Combine(work, "ego-cancel"));
                     Directory.Delete(work);
                 }
                 catch (IOException) { }
@@ -76,14 +85,53 @@ namespace YoloMouse.PoETrail
             }
         }
 
-        private static string RunAtlas(string script, string reportDir, CancellationToken cancellation, IProgress<string> progress)
+        internal static string DefaultBrowserExecutable()
+        {
+            const string httpsChoice = @"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice";
+            try
+            {
+                using (RegistryKey choice = Registry.CurrentUser.OpenSubKey(httpsChoice))
+                {
+                    string progId = choice == null ? null : choice.GetValue("ProgId") as string;
+                    if (String.IsNullOrEmpty(progId) || !Regex.IsMatch(progId, @"^[A-Za-z0-9_.-]+$")) return null;
+                    using (RegistryKey entry = Registry.ClassesRoot.OpenSubKey(progId + @"\shell\open\command"))
+                    {
+                        string command = entry == null ? null : entry.GetValue(null) as string;
+                        if (String.IsNullOrWhiteSpace(command)) return null;
+                        Match executable = Regex.Match(command.Trim(),
+                            @"^(?:""(?<path>[^""]+\.exe)""|(?<path>[^""]+?\.exe))(?=\s|$)", RegexOptions.IgnoreCase);
+                        if (!executable.Success) return null;
+                        string path = Environment.ExpandEnvironmentVariables(executable.Groups["path"].Value);
+                        string name = Path.GetFileName(path);
+                        return (String.Equals(name, "chrome.exe", StringComparison.OrdinalIgnoreCase)
+                            || String.Equals(name, "msedge.exe", StringComparison.OrdinalIgnoreCase)
+                            || String.Equals(name, "brave.exe", StringComparison.OrdinalIgnoreCase))
+                            && Path.IsPathRooted(path) && File.Exists(path) ? path : null;
+                    }
+                }
+            }
+            catch (System.Security.SecurityException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (IOException) { return null; }
+            catch (ArgumentException) { return null; }
+        }
+
+        private static string RunBrowser(string script, string reportDir, CancellationToken cancellation, IProgress<string> progress, Func<string, string, bool> reqConfirmation)
         {
             cancellation.ThrowIfCancellationRequested();
             string node = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 "nodejs", "node.exe");
+            string ego = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "Citro Labs", "ego lite", "Application", "Current", "ego-browser.exe");
+            string preferred = File.Exists(ego) ? null : DefaultBrowserExecutable();
+            string arguments = Quote(script) + " " + Quote(reportDir) + " " +
+                Quote(Path.Combine(SettingsDirectory, "stash-atlas-browser")) + " --official";
+            if (File.Exists(ego)) arguments += " --ego " + Quote(ego);
+            else if (preferred != null) arguments += " --browser " + Quote(preferred);
+            if (File.Exists(HostedBinding)) arguments += " --hosted-binding " + Quote(HostedBinding);
             var info = new ProcessStartInfo(File.Exists(node) ? node : "node.exe")
             {
-                Arguments = Quote(script) + " " + Quote(reportDir) + " " + Quote(Path.Combine(SettingsDirectory, "stash-atlas-browser")),
+                Arguments = arguments,
                 WorkingDirectory = reportDir,
                 UseShellExecute = false,
                 CreateNoWindow = true,
@@ -116,6 +164,18 @@ namespace YoloMouse.PoETrail
                     if (message == null || !message.TryGetValue("kind", out kind) || !message.TryGetValue("message", out value)
                         || String.IsNullOrWhiteSpace(value)) continue;
                     if (value.Length > 200) value = value.Substring(0, 200);
+                    if (kind == "login" || kind == "confirm")
+                    {
+                        bool accepted = !cancellation.IsCancellationRequested && reqConfirmation(kind, value);
+                        if (cancellation.IsCancellationRequested) continue;
+                        try
+                        {
+                            job.StandardInput.WriteLine(accepted ? "yes" : "no");
+                            job.StandardInput.Flush();
+                        }
+                        catch (IOException) { cancellation.ThrowIfCancellationRequested(); throw; }
+                        catch (InvalidOperationException) { cancellation.ThrowIfCancellationRequested(); throw; }
+                    }
                     if (kind == "status") progress.Report(value);
                     if (kind == "result") result = value;
                     if (kind == "error") error = value;
@@ -124,7 +184,7 @@ namespace YoloMouse.PoETrail
                 errors.GetAwaiter().GetResult();
                 if (job.ExitCode == 0 && result != null) return result;
                 cancellation.ThrowIfCancellationRequested();
-                throw new IOException(error ?? "보관함을 읽지 못했습니다. Node.js 22 이상과 Edge 또는 Chrome을 확인해 주세요.");
+                throw new IOException(error ?? "보관함을 읽지 못했습니다. Node.js 22 이상과 Brave, Edge 또는 Chrome을 확인해 주세요.");
             }
         }
 

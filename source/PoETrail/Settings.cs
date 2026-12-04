@@ -21,11 +21,28 @@ namespace YoloMouse.PoETrail
         public bool PointerEnabled = true;
         public bool SuppressNativeCursor = true;
         public bool TrailEnabled = true;
+        public bool? WindowsPointerEnabled;
+        public bool? WindowsTrailEnabled;
         public string Theme = "Rainbow";
         public int TrailSize = 32;
         public int LifeMillis = 350;
         public double Cycle = 3.0;
         public int Offset = 51;
+
+        internal bool AnyPointer { get { return ShowsPointer(CursorScope.Game) || ShowsPointer(CursorScope.Windows); } }
+        internal bool AnyTrail { get { return ShowsTrail(CursorScope.Game) || ShowsTrail(CursorScope.Windows); } }
+
+        internal bool ShowsPointer(CursorScope scope)
+        {
+            return scope == CursorScope.Game ? UseInGame && PointerEnabled :
+                scope == CursorScope.Windows && UseInWindows && (WindowsPointerEnabled ?? PointerEnabled);
+        }
+
+        internal bool ShowsTrail(CursorScope scope)
+        {
+            return scope == CursorScope.Game ? UseInGame && TrailEnabled :
+                scope == CursorScope.Windows && UseInWindows && (WindowsTrailEnabled ?? TrailEnabled);
+        }
 
         private static string SettingsPath
         {

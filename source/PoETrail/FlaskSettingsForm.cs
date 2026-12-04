@@ -100,10 +100,11 @@ namespace YoloMouse.PoETrail
             card.Padding = new Padding(16, 13, 16, 11);
             Add(card, Heading("사용 기준", 13, new Padding(0, 0, 0, 14)), 0);
             Add(card, Heading("마나 물약", 10, new Padding(0, 0, 0, 5)), 1);
-            Add(card, LabelFor("남은 마나가 점유를 뺀 최대 마나의\n25% 이하일 때 사용합니다.",
+            Add(card, LabelFor("남은 마나가 점유를 뺀 최대 마나의\n25% 이하일 때 사용합니다.\n교체한 물약 위에 커서를 잠깐 올려 특성을 읽습니다.",
                 MutedColor, new Padding(0, 0, 0, 13)), 2);
             Add(card, Heading(FlaskShortcutForm.Describe(original), 10, new Padding(0, 0, 0, 5)), 3);
-            Add(card, LabelFor("우클릭 → T 입력 → 2초 후 좌클릭",
+            Add(card, LabelFor(string.Format("우클릭 → {0:0.###}초 후 T\nT를 {1:0.###}초 누르고, 뗀 뒤 {2:0.###}초 후 좌클릭",
+                original.ShortcutBeforeKeyMs / 1000m, original.ShortcutKeyHoldMs / 1000m, original.ShortcutAfterKeyMs / 1000m),
                 MutedColor, Padding.Empty), 4);
             return card;
         }

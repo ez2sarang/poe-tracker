@@ -66,9 +66,9 @@ namespace YoloMouse.PoETrail
                     {
                         Settings options = settings;
                         CursorTarget target = default(CursorTarget);
-                        bool active = enabled && options.PointerEnabled &&
+                        bool active = enabled && options.AnyPointer &&
                             (!options.SuppressNativeCursor || visibility.Available) &&
-                            selector.TryGet(options, out target);
+                            selector.TryGet(options, out target) && options.ShowsPointer(target.Scope);
                         if (active)
                         {
                             if (target.Scope != previousScope ||

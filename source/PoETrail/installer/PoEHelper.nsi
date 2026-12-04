@@ -11,6 +11,7 @@ SetCompressorDictSize 32
 !define APP "PoE 커서·물약 도우미"
 !define EXE "PoEPlasmaTrail.exe"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\PoETrayHelper"
+!define STARTUP "Software\Microsoft\Windows\CurrentVersion\Run"
 !ifndef VERSION
     !error "Build using build-installer.ps1 so installer metadata matches the application."
 !endif
@@ -61,6 +62,7 @@ unavailable:
 ready:
     SetOutPath "$INSTDIR"
     File "..\out\${EXE}"
+    File "/oname=PoEFlaskElevator.exe" "..\out\${EXE}"
     File "/oname=LICENSE-YoloMouse.txt" "..\..\..\LICENSE.md"
     SetOutPath "$INSTDIR\worker"
     File /r "..\out\payload\worker\*"
@@ -113,8 +115,15 @@ unavailable:
     Abort
 ready:
     !include "..\out\delete-worker.nsh"
+    SetRegView 64
+    ReadRegStr $1 HKCU "${STARTUP}" "PoEPlasmaTrail"
+    ${If} $1 == '"$INSTDIR\${EXE}"'
+        DeleteRegValue HKCU "${STARTUP}" "PoEPlasmaTrail"
+    ${EndIf}
+    SetRegView default
     Delete "$SMPROGRAMS\${APP}.lnk"
     Delete "$INSTDIR\${EXE}"
+    Delete "$INSTDIR\PoEFlaskElevator.exe"
     Delete "$INSTDIR\LICENSE-YoloMouse.txt"
     Delete "$INSTDIR\Uninstall.exe"
     DeleteRegKey HKCU "${UNINSTALL}"

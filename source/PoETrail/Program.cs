@@ -4,11 +4,14 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Xml.Serialization;
 
 [assembly: AssemblyTitle("PoE 커서·물약 도우미")]
 
@@ -17,6 +20,7 @@ namespace YoloMouse.PoETrail
     internal static class Program
     {
         internal const string ProductName = "PoE 커서·물약 도우미";
+        internal const string HostedStashUrl = "https://poe.pineai.dev/stash";
         internal const string StashAtlasUrl = "https://exile.kr/poe1/stash-atlas";
         private const string MutexName = @"Local\YoloMouse.PoETrail";
         private const string ExitEventPrefix = @"Local\YoloMouse.PoETrail.Exit.";
@@ -24,7 +28,11 @@ namespace YoloMouse.PoETrail
         [STAThread]
         private static int Main(string[] args)
         {
+            bool helper = String.Equals(Path.GetFileName(Application.ExecutablePath), FlaskElevation.WorkerFileName,
+                StringComparison.OrdinalIgnoreCase);
+            if (helper) return args.Length > 0 && args[0] == FlaskElevation.WorkerMode ? FlaskElevation.RunWorker(args) : 2;
             if (args.Length == 2 && args[0] == "--prepare-install") return PrepareInstall(args[1]);
+            if (args.Length > 0 && args[0] == FlaskElevation.WorkerMode) return 2;
             try { Win32.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
             catch (EntryPointNotFoundException) { Win32.SetProcessDPIAware(); }
             if (args.Length == 4 && args[0] == "--watch-cursor") return CursorVisibility.Watch(args);
@@ -85,9 +93,80 @@ namespace YoloMouse.PoETrail
                 foreach (Process process in installed)
                     if (!process.WaitForExit((int)Math.Max(0, 10000 - wait.ElapsedMilliseconds)))
                         return 1;
-                return 0;
+                return FlaskElevation.WaitForInstalledWorker(target, sessionId, wait) ? 0 : 1;
             }
             finally { foreach (Process process in candidates) process.Dispose(); }
+        }
+
+        private static void CheckTrayStartupAndFlaskApproval()
+        {
+            string executable = Path.GetFullPath(Path.Combine(Application.StartupPath, "PoE Test", "PoEPlasmaTrail.exe"));
+            if (StartupRegistration.CommandFor(executable) != "\"" + executable + "\"")
+                throw new InvalidOperationException("The Windows startup command must quote the executable path.");
+
+            int pid;
+            using (var process = Process.GetCurrentProcess()) pid = process.Id;
+            string runName = "tray-20000101-000000-" + Guid.NewGuid().ToString("N");
+            var request = FlaskElevation.Request(pid, runName, new FlaskOptions());
+            if (!request.UseShellExecute || request.Verb != "runas" ||
+                Path.GetFileName(request.FileName) != FlaskElevation.WorkerFileName)
+                throw new InvalidOperationException("The flask permission prompt must run the dedicated helper through Windows UAC.");
+
+            using (var server = FlaskElevation.Listen(runName))
+            using (var client = new NamedPipeClientStream(".", "PoEPlasmaTrail.Flask." + runName,
+                PipeDirection.Out, PipeOptions.None, TokenImpersonationLevel.Identification))
+            {
+                var pending = server.BeginWaitForConnection(null, null);
+                client.Connect(2000);
+                if (!pending.AsyncWaitHandle.WaitOne(2000))
+                    throw new TimeoutException("The flask status pipe did not connect.");
+                server.EndWaitForConnection(pending);
+                if (!FlaskElevation.IsWorker(server, pid) || FlaskElevation.IsWorker(server, 0))
+                    throw new InvalidOperationException("The flask status pipe did not verify the worker's process ID.");
+                client.WriteByte(42);
+                client.Flush();
+                if (server.ReadByte() != 42) throw new IOException("The flask status pipe did not deliver data.");
+            }
+        }
+
+        private static void CheckShortcutTiming()
+        {
+            var serializer = new XmlSerializer(typeof(FlaskOptions));
+            FlaskOptions original;
+            using (var legacy = new StringReader("<FlaskOptions><ShortcutKey>119</ShortcutKey><SkipSlotsMask>2</SkipSlotsMask></FlaskOptions>"))
+                original = (FlaskOptions)serializer.Deserialize(legacy);
+            if (original.ShortcutTimingArgument() != "150:220:2500")
+                throw new InvalidOperationException("Legacy settings must load the default macro timing.");
+
+            FlaskOptions edited;
+            using (var form = new FlaskShortcutForm(original))
+            {
+                var before = (NumericUpDown)form.Controls.Find("ShortcutBeforeKeyMs", true)[0];
+                var hold = (NumericUpDown)form.Controls.Find("ShortcutKeyHoldMs", true)[0];
+                var after = (NumericUpDown)form.Controls.Find("ShortcutAfterKeyMs", true)[0];
+                if (before.Value != .15m || hold.Value != .22m || after.Value != 2.5m)
+                    throw new InvalidOperationException("The macro editor did not show saved timing in seconds.");
+                before.Value = .1m;
+                hold.Value = .3m;
+                after.Value = 3.25m;
+                edited = form.Options;
+            }
+            using (var saved = new MemoryStream())
+            {
+                serializer.Serialize(saved, edited);
+                saved.Position = 0;
+                edited = (FlaskOptions)serializer.Deserialize(saved);
+            }
+            if (edited.ShortcutTimingArgument() != "100:300:3250" || edited.ShortcutKey != (int)Keys.F8 || edited.SkipSlotsMask != 2)
+                throw new InvalidOperationException("Saving macro timing lost a value or modified unrelated settings.");
+
+            var request = FlaskElevation.Request(1, "tray-20000101-000000-00000000000000000000000000000000", edited);
+            var received = new FlaskOptions();
+            string argument = request.Arguments.Substring(request.Arguments.LastIndexOf(' ') + 1);
+            if (!received.TrySetShortcutTiming(argument) || received.ShortcutTimingArgument() != "100:300:3250" ||
+                received.TrySetShortcutTiming("0:0:30000") || received.TrySetShortcutTiming("0:220:30001") ||
+                received.ShortcutTimingArgument() != "100:300:3250")
+                throw new InvalidOperationException("The elevated macro timing contract did not validate the transmitted values.");
         }
 
         private static int SmokeTest(string reportPath)
@@ -96,6 +175,8 @@ namespace YoloMouse.PoETrail
             try
             {
                 CheckCursorScopes();
+                CheckTrayStartupAndFlaskApproval();
+                CheckShortcutTiming();
                 var clip = new Rectangle(-200, -100, 300, 220);
                 renderer = new TrailRenderer();
                 Rectangle frame = renderer.Update(new Point(-150, -50), clip, 0);
@@ -194,7 +275,9 @@ namespace YoloMouse.PoETrail
                     !renderer.Update(new Point(621, 20), jumpClip, 1.04).IsEmpty)
                     throw new InvalidOperationException("Unexpected behavior at the 300px jump boundary.");
                 double interval = PointerFollower.MeasureTimer();
-                string summary = "PASS: scope combinations and legacy settings, motion and layer order, focus, hit test, cursor variants, particle fade and recovery.\r\n";
+                string summary = "PASS: independent game and Windows effects, legacy settings, motion and layer order, focus, hit test, cursor variants, particle fade and recovery.\r\n";
+                summary += "PASS: quoted Windows startup command, native UAC request and authenticated flask status pipe.\r\n";
+                summary += "PASS: macro editor, legacy timing defaults, settings round-trip and elevated timing handoff.\r\n";
                 summary += interval == 0 ? "Pointer timer: fallback.\r\n" :
                     String.Format(System.Globalization.CultureInfo.InvariantCulture,
                         "Pointer timer: {0:F2} ms average.\r\n", interval);
@@ -221,10 +304,20 @@ namespace YoloMouse.PoETrail
             if (options.CursorSize != 48 || !options.UseInGame || options.UseInWindows)
                 throw new InvalidOperationException("Older settings did not retain the game-only default.");
 
-            for (int flags = 0; flags < 4; flags++)
+            using (var legacy = new StringReader("<Settings><UseInWindows>true</UseInWindows>" +
+                "<PointerEnabled>false</PointerEnabled><TrailEnabled>true</TrailEnabled></Settings>"))
+                options = (Settings)serializer.Deserialize(legacy);
+            if (options.ShowsPointer(CursorScope.Windows) || !options.ShowsTrail(CursorScope.Windows))
+                throw new InvalidOperationException("Existing Windows effects did not inherit the saved values.");
+
+            for (int flags = 0; flags < 64; flags++)
             {
                 options.UseInGame = (flags & 1) != 0;
                 options.UseInWindows = (flags & 2) != 0;
+                options.PointerEnabled = (flags & 4) != 0;
+                options.TrailEnabled = (flags & 8) != 0;
+                options.WindowsPointerEnabled = (flags & 16) != 0;
+                options.WindowsTrailEnabled = (flags & 32) != 0;
                 if (CursorSelector.Select(options, true, true) !=
                     (options.UseInGame ? CursorScope.Game : CursorScope.None) ||
                     CursorSelector.Select(options, false, false) !=
@@ -237,8 +330,22 @@ namespace YoloMouse.PoETrail
                     using (var saved = new StringReader(serialized.ToString()))
                     {
                         var reloaded = (Settings)serializer.Deserialize(saved);
-                        if (reloaded.UseInGame != options.UseInGame || reloaded.UseInWindows != options.UseInWindows)
-                            throw new InvalidOperationException("A scope checkbox did not survive settings serialization.");
+                        bool gamePointer = options.UseInGame && options.PointerEnabled;
+                        bool gameTrail = options.UseInGame && options.TrailEnabled;
+                        bool windowsPointer = options.UseInWindows && options.WindowsPointerEnabled.Value;
+                        bool windowsTrail = options.UseInWindows && options.WindowsTrailEnabled.Value;
+                        if (reloaded.UseInGame != options.UseInGame || reloaded.UseInWindows != options.UseInWindows ||
+                            reloaded.PointerEnabled != options.PointerEnabled || reloaded.TrailEnabled != options.TrailEnabled ||
+                            reloaded.WindowsPointerEnabled != options.WindowsPointerEnabled ||
+                            reloaded.WindowsTrailEnabled != options.WindowsTrailEnabled ||
+                            reloaded.ShowsPointer(CursorScope.Game) != gamePointer ||
+                            reloaded.ShowsTrail(CursorScope.Game) != gameTrail ||
+                            reloaded.ShowsPointer(CursorScope.Windows) != windowsPointer ||
+                            reloaded.ShowsTrail(CursorScope.Windows) != windowsTrail ||
+                            reloaded.AnyPointer != (gamePointer || windowsPointer) ||
+                            reloaded.AnyTrail != (gameTrail || windowsTrail) ||
+                            reloaded.ShowsPointer(CursorScope.None) || reloaded.ShowsTrail(CursorScope.None))
+                            throw new InvalidOperationException("A cursor or trail setting leaked across scopes or serialization.");
                     }
                 }
             }
@@ -264,6 +371,10 @@ namespace YoloMouse.PoETrail
         private IntPtr trailGame;
         private bool enabled = true;
         private bool restartFlasks;
+        private bool restartWithApproval;
+        private bool approvalRequired;
+        private bool requestingApproval;
+        private TimeSpan checkApprovalAt;
         private CancellationTokenSource stashSyncCancellation;
         private bool disposed;
         private Form settingsDialog;
@@ -277,7 +388,8 @@ namespace YoloMouse.PoETrail
             renderer.Configure(options);
             pointerFollower = new PointerFollower(options);
             menu = new TrayMenu(ShowSettings, ToggleCursor, ToggleFlasks, ShowFlaskSettings,
-                ShowFlaskShortcut, OpenStashAtlas, SyncStash, BeginUpdate, CloseTray);
+                ShowFlaskShortcut, SyncStash, () => OpenStashPage(Program.HostedStashUrl),
+                () => OpenStashPage(Program.StashAtlasUrl), BeginUpdate, CloseTray);
             menu.Opening += (sender, args) => RefreshTrayMenu();
             tray = new NotifyIcon { Icon = icon, Text = Program.ProductName, ContextMenuStrip = menu, Visible = true };
             tray.DoubleClick += (sender, args) => ShowSettings();
@@ -289,10 +401,13 @@ namespace YoloMouse.PoETrail
                     return;
                 }
                 flasks.Poll();
+                RefreshFlaskPermission();
                 if (restartFlasks && flasks.WaitForStop(TimeSpan.Zero))
                 {
                     restartFlasks = false;
-                    RunFlaskAction(() => flasks.Start(flaskOptions));
+                    bool prompt = restartWithApproval;
+                    restartWithApproval = false;
+                    RunFlaskAction(() => StartFlasks(prompt));
                 }
                 updates.Poll();
                 string updateError = updates.TakeError();
@@ -300,7 +415,8 @@ namespace YoloMouse.PoETrail
                     tray.ShowBalloonTip(4000, "업데이트", updateError, ToolTipIcon.Warning);
                 RefreshTrayMenu();
             };
-            if (flaskOptions.AutoStart || resumeFlasks) RunFlaskAction(() => flasks.Start(flaskOptions));
+            if (flaskOptions.AutoStart || resumeFlasks) RunFlaskAction(() => StartFlasks(false));
+            else RefreshFlaskPermission();
             RefreshTrayMenu();
             serviceTimer.Start();
             timer.Tick += Tick;
@@ -325,14 +441,52 @@ namespace YoloMouse.PoETrail
             if (flasks.OwnedRunning)
                 RunFlaskAction(() => flasks.RequestStop());
             else
-                RunFlaskAction(() => flasks.Start(flaskOptions));
+                RunFlaskAction(() => StartFlasks(true));
             RefreshTrayMenu();
+        }
+
+        private void StartFlasks(bool prompt)
+        {
+            if (requestingApproval) return;
+            RefreshFlaskPermission(true);
+            if (approvalRequired)
+            {
+                if (!prompt) return;
+                requestingApproval = true;
+                RefreshTrayMenu();
+                try
+                {
+                    var reply = MessageBox.Show(
+                        "게임이 관리자 권한으로 실행 중입니다. 자동 물약과 단축키의 입력을 보내려면 물약 도우미를 관리자 권한으로 시작해야 합니다.\n\nWindows 승인 창을 열까요?",
+                        "자동 물약 관리자 권한", MessageBoxButtons.YesNo, MessageBoxIcon.Information,
+                        MessageBoxDefaultButton.Button2);
+                    if (reply != DialogResult.Yes) return;
+                    RefreshFlaskPermission(true);
+                    if (!flasks.Start(flaskOptions, approvalRequired))
+                        tray.ShowBalloonTip(3500, "자동 물약", "관리자 승인을 취소했습니다. 트레이 메뉴에서 다시 요청할 수 있습니다.", ToolTipIcon.Info);
+                }
+                finally { requestingApproval = false; }
+                return;
+            }
+            flasks.Start(flaskOptions, false);
+        }
+
+        private void RefreshFlaskPermission(bool force = false)
+        {
+            if (!force && clock.Elapsed < checkApprovalAt) return;
+            checkApprovalAt = clock.Elapsed + TimeSpan.FromSeconds(2);
+            approvalRequired = FlaskElevation.ApprovalRequired();
+            if (approvalRequired && flasks.OwnedRunning && !flasks.ElevatedRun && flasks.CanToggle)
+                RunFlaskAction(() => flasks.RequestStop());
         }
 
         private void RefreshTrayMenu()
         {
-            string status = restartFlasks ? "설정 적용 중" : flasks.Status;
-            menu.UpdateState(enabled, options, status, flasks.OwnedRunning, flasks.CanToggle && !restartFlasks);
+            bool needsApproval = approvalRequired && !flasks.OwnedRunning;
+            string status = requestingApproval ? "관리자 승인 대기" : restartFlasks ? "설정 적용 중" : flasks.Status;
+            if (needsApproval && flasks.CanToggle && status == "중지됨") status = "관리자 승인 필요";
+            menu.UpdateState(enabled, options, status, flasks.OwnedRunning,
+                flasks.CanToggle && !restartFlasks && !requestingApproval, needsApproval);
             menu.SetUpdate(updates.MenuText, updates.CanInstall);
             string tooltip = Program.ProductName + "\n" + menu.CursorSummary + " · " + menu.FlaskSummary;
             if (tray.Text != tooltip) tray.Text = tooltip;
@@ -344,11 +498,11 @@ namespace YoloMouse.PoETrail
             RefreshTrayMenu();
         }
 
-        private void OpenStashAtlas()
+        private void OpenStashPage(string url)
         {
             try
             {
-                using (Process.Start(new ProcessStartInfo(Program.StashAtlasUrl) { UseShellExecute = true })) { }
+                using (Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })) { }
             }
             catch (System.ComponentModel.Win32Exception)
             {
@@ -376,10 +530,32 @@ namespace YoloMouse.PoETrail
                     if (!disposed && stashSyncCancellation == cancellation && !cancellation.IsCancellationRequested)
                         menu.SetStashSyncStatus(status);
                 });
-                string result = await Task.Run(() => StashSync.Synchronize(report, cancellation.Token, progress));
-                if (!disposed) tray.ShowBalloonTip(4500, "보관함 동기화", result, ToolTipIcon.Info);
+                Func<string, string, bool> confirm = (kind, value) =>
+                {
+                    if (cancellation.IsCancellationRequested || menu.IsDisposed) return false;
+                    return (bool)menu.Invoke(new Func<bool>(() =>
+                    {
+                        if (cancellation.IsCancellationRequested) return false;
+                        if (kind == "login")
+                            return MessageBox.Show(value, "카카오 PoE 로그인",
+                                MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK;
+                        return MessageBox.Show("로그인된 카카오 PoE 계정은 " + value + "입니다.\n\n"
+                            + "이 계정을 현재 로컬 보관함 목록에 연결하시겠습니까?",
+                            "카카오 보관함 계정 연결", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                    }));
+                };
+                string result = await Task.Run(() => StashSync.Synchronize(report, cancellation.Token, progress, confirm));
+                if (!disposed)
+                {
+                    menu.SetStashSyncStatus(result);
+                    tray.ShowBalloonTip(4500, "보관함 동기화", result, ToolTipIcon.Info);
+                }
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (!disposed) menu.SetStashSyncStatus("보관함 동기화를 취소했습니다.");
+            }
             catch (System.ComponentModel.Win32Exception)
             {
                 ShowStashError("보관함 동기화를 위해 Node.js 22 이상을 실행할 수 있는지 확인해 주세요.");
@@ -398,7 +574,11 @@ namespace YoloMouse.PoETrail
 
         private void ShowStashError(string message)
         {
-            if (!disposed) tray.ShowBalloonTip(4500, "보관함 동기화", message, ToolTipIcon.Warning);
+            if (!disposed)
+            {
+                menu.SetStashSyncStatus(message);
+                tray.ShowBalloonTip(4500, "보관함 동기화", message, ToolTipIcon.Warning);
+            }
         }
 
         private void RunFlaskAction(Action action)
@@ -439,10 +619,12 @@ namespace YoloMouse.PoETrail
                     var next = readOptions();
                     next.Save();
                     bool changed = next.Shortcut != flaskOptions.Shortcut || next.ShortcutKey != flaskOptions.ShortcutKey
-                        || next.ShortcutModifiers != flaskOptions.ShortcutModifiers || next.SkipSlotsMask != flaskOptions.SkipSlotsMask;
+                        || next.ShortcutModifiers != flaskOptions.ShortcutModifiers || next.SkipSlotsMask != flaskOptions.SkipSlotsMask
+                        || next.ShortcutTimingArgument() != flaskOptions.ShortcutTimingArgument();
                     flaskOptions = next;
                     if (changed && flasks.OwnedRunning && flasks.CanToggle)
                     {
+                        restartWithApproval = flasks.ElevatedRun;
                         flasks.RequestStop();
                         restartFlasks = true;
                     }
@@ -468,23 +650,24 @@ namespace YoloMouse.PoETrail
                 settingsDialog = form;
                 try
                 {
-                    form.ApplyRequested += (sender, args) => ApplyOptions(form.Options);
-                    if (form.ShowDialog() == DialogResult.OK) ApplyOptions(form.Options);
+                    form.ApplyRequested += (sender, args) => ApplyOptions(form);
+                    if (form.ShowDialog() == DialogResult.OK) ApplyOptions(form);
                 }
                 finally { settingsDialog = null; }
             }
         }
 
-        private void ApplyOptions(Settings updated)
+        private void ApplyOptions(SettingsForm form)
         {
             try
             {
-                var next = updated.Copy();
+                var next = form.Options.Copy();
                 next.Save();
                 options = next;
                 renderer.Configure(next);
                 pointerFollower.Configure(next);
                 Clear();
+                form.ApplyStartupRegistration();
                 RefreshTrayMenu();
             }
             catch (IOException error)
@@ -499,9 +682,9 @@ namespace YoloMouse.PoETrail
 
         private void Tick(object sender, EventArgs args)
         {
-            if (!enabled || !options.TrailEnabled) return;
+            if (!enabled || !options.AnyTrail) return;
             CursorTarget target;
-            if (!targetSelector.TryGet(options, out target))
+            if (!targetSelector.TryGet(options, out target) || !options.ShowsTrail(target.Scope))
             {
                 if (trailScope != CursorScope.None) Clear();
                 return;
@@ -517,8 +700,12 @@ namespace YoloMouse.PoETrail
                 double now = clock.Elapsed.TotalSeconds;
                 Rectangle trail = renderer.Update(target.Position, target.Bounds, now);
                 if (trail.IsEmpty) overlay.Hide();
-                else overlay.Present(trail, graphics => renderer.Paint(graphics, trail, now),
-                    pointerFollower.WindowHandle, keepOrder: target.Scope == CursorScope.Windows);
+                else
+                {
+                    IntPtr pointer = options.ShowsPointer(target.Scope) ? pointerFollower.WindowHandle : IntPtr.Zero;
+                    overlay.Present(trail, graphics => renderer.Paint(graphics, trail, now),
+                        pointer, keepOrder: target.Scope == CursorScope.Windows);
+                }
             }
             catch (System.ComponentModel.Win32Exception error)
             {

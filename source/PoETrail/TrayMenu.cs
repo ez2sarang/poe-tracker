@@ -20,6 +20,7 @@ namespace YoloMouse.PoETrail
         private readonly ToolStripLabel heading;
         private readonly ToolStripLabel cursorStatus;
         private readonly ToolStripLabel flaskStatus;
+        private readonly ToolStripLabel stashStatus;
         private readonly ToolStripMenuItem cursorToggle;
         private readonly ToolStripMenuItem flaskToggle;
         private readonly ToolStripMenuItem stashSyncCommand;
@@ -91,7 +92,7 @@ namespace YoloMouse.PoETrail
         internal string FlaskSummary { get; private set; }
 
         internal TrayMenu(Action editCursor, Action toggleCursor, Action toggleFlask, Action editFlask, Action editShortcut,
-            Action openStash, Action syncStash, Action applyUpdate, Action exit)
+            Action syncStash, Action openHostedStash, Action openStashAtlas, Action applyUpdate, Action exit)
         {
             AccessibleName = Program.ProductName;
             Font = SystemFonts.MenuFont;
@@ -103,15 +104,19 @@ namespace YoloMouse.PoETrail
             heading.Font = headingFont;
             cursorStatus = Label("", null);
             flaskStatus = Label("", null);
+            stashStatus = Label("", null);
+            stashStatus.Available = false;
             cursorToggle = Command("커서·잔상 끄기", power, toggleCursor);
             flaskToggle = Command("자동 물약 시작", play, toggleFlask);
             updateCommand = Command("", update, applyUpdate);
             updateCommand.Available = false;
             updateCommand.ForeColor = Mint;
-            var stashCommand = Command("스태시 아틀라스 열기…", stash, openStash);
-            stashCommand.ToolTipText = "브라우저에서 카카오 PoE 계정으로 연결하고 탭을 골라 감정하세요.";
-            stashSyncCommand = Command("보관함 동기화…", update, syncStash);
-            stashSyncCommand.ToolTipText = "스태시 아틀라스에서 보관함을 읽어 PoE 웹 목록에 반영합니다.";
+            var stashAtlasCommand = Command("스태시 아틀라스 열기…", stash, openStashAtlas);
+            stashAtlasCommand.ToolTipText = "브라우저에서 카카오 PoE 계정으로 연결하고 탭을 골라 감정하세요.";
+            stashSyncCommand = Command("카카오 보관함 동기화…", update, syncStash);
+            stashSyncCommand.ToolTipText = "카카오 PoE 공식 웹의 개인 보관함을 읽고 연결된 운영 사이트에 저장합니다.";
+            var hostedStashCommand = Command("내 보관함 열기…", stash, openHostedStash);
+            hostedStashCommand.ToolTipText = "동기화된 품목을 봅니다. " + Program.HostedStashUrl;
             Items.AddRange(new ToolStripItem[] {
                 heading,
                 new ToolStripSeparator(),
@@ -127,7 +132,9 @@ namespace YoloMouse.PoETrail
                 Command("단축키 설정…", settings, editShortcut),
                 new ToolStripSeparator(),
                 stashSyncCommand,
-                stashCommand,
+                stashStatus,
+                hostedStashCommand,
+                stashAtlasCommand,
                 new ToolStripSeparator(),
                 Command("종료", close, exit)
             });
@@ -148,18 +155,23 @@ namespace YoloMouse.PoETrail
 
         internal void SetStashSyncing(bool syncing)
         {
-            SetText(stashSyncCommand, syncing ? "보관함 동기화 취소" : "보관함 동기화…");
-            stashSyncCommand.ToolTipText = syncing ? "스태시 아틀라스를 준비하는 중입니다."
-                : "스태시 아틀라스에서 보관함을 읽어 PoE 웹 목록에 반영합니다.";
+            SetText(stashSyncCommand, syncing ? "보관함 동기화 취소" : "카카오 보관함 동기화…");
+            if (syncing) SetStashSyncStatus("카카오 PoE 공식 웹을 여는 중입니다.");
         }
 
-        internal void SetStashSyncStatus(string status) { stashSyncCommand.ToolTipText = status; }
+        internal void SetStashSyncStatus(string status)
+        {
+            stashSyncCommand.ToolTipText = status;
+            stashStatus.ToolTipText = status;
+            SetText(stashStatus, status.Length > 36 ? status.Substring(0, 36) + "…" : status);
+            stashStatus.Available = true;
+        }
 
-        internal void UpdateState(bool enabled, Settings options, string status, bool running, bool canToggle)
+        internal void UpdateState(bool enabled, Settings options, string status, bool running, bool canToggle, bool needsApproval = false)
         {
             bool hasScope = options.UseInGame || options.UseInWindows;
-            bool cursorOn = enabled && hasScope && options.PointerEnabled;
-            bool trailOn = enabled && hasScope && options.TrailEnabled;
+            bool cursorOn = enabled && options.AnyPointer;
+            bool trailOn = enabled && options.AnyTrail;
             if (!hasScope)
                 CursorSummary = "사용 범위 꺼짐";
             else if (cursorOn != trailOn)
@@ -168,7 +180,7 @@ namespace YoloMouse.PoETrail
                 CursorSummary = cursorOn ? "커서·잔상 켜짐" : "커서·잔상 꺼짐";
             SetText(cursorStatus, CursorSummary);
             SetText(cursorToggle, enabled ? "커서·잔상 끄기" : "커서·잔상 켜기");
-            cursorToggle.Enabled = hasScope;
+            cursorToggle.Enabled = options.AnyPointer || options.AnyTrail;
             cursorTone = cursorOn || trailOn ? Violet : Subtle;
 
             bool error = status.StartsWith("오류", StringComparison.Ordinal) ||
@@ -177,11 +189,11 @@ namespace YoloMouse.PoETrail
             FlaskSummary = "물약 " + summary;
             SetText(flaskStatus, "자동 물약 · " + summary);
             if (flaskStatus.ToolTipText != status) flaskStatus.ToolTipText = status;
-            SetText(flaskToggle, running ? "자동 물약 중지" : "자동 물약 시작");
+            SetText(flaskToggle, running ? "자동 물약 중지" : needsApproval ? "자동 물약 관리자 승인…" : "자동 물약 시작");
             Bitmap stateIcon = running ? stop : play;
             if (flaskToggle.Image != stateIcon) flaskToggle.Image = stateIcon;
             if (flaskToggle.Enabled != canToggle) flaskToggle.Enabled = canToggle;
-            flaskTone = error ? Warning : running ? Mint : Subtle;
+            flaskTone = error || needsApproval ? Warning : running ? Mint : Subtle;
             UpdateLabelColors();
         }
 
